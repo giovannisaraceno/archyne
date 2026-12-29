@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGraphStore, loadInitialCode } from "./store";
 import { useFileStore } from "./files";
-import { adoptBackgroundFileHere, adoptFileHere, bindActiveDocument, switchTo } from "./documents";
+import {
+  adoptBackgroundFileHere,
+  adoptFileHere,
+  bindActiveDocument,
+  switchTo,
+} from "./documents";
 import { DOC_PREFIX, INDEX_KEY, loadWorkspace, useWorkspace } from "./workspace";
 import { AUTOSAVE_MS, startAutosave } from "./autosave";
 import { resetWatched, setBase } from "./diskWatch";
+import { restoreVersion } from "./history/actions";
 
 // ELK is the slow step in a browser; under jsdom it is quick enough to hide
 // the race below. One test slows it down to the order a browser runs in.
@@ -196,5 +202,96 @@ describe("workspace mode", () => {
       layout.delayMs = 0;
       stop();
     }
+  });
+});
+
+/**
+ * Many edits reach the file by way of `applyCode`: the families drawn from
+ * their text, the forms beside Mermaid's drawing, a version put back. Without
+ * `edit: true` autosave takes one for another document loaded over the file,
+ * and stops writing without a word.
+ */
+describe("autosave of the edits made through applyCode", () => {
+  const path = `${ROOT}/d.mmd`;
+  const store = () => useGraphStore.getState();
+  const PIE = `pie\n  "One" : 1\n  "Two" : 2\n`;
+  const GIT = `gitGraph\n  commit id: "one"\n`;
+  const BLOCK = `block-beta\n  a["A"] b["B"]\n`;
+  const FISH = `ishikawa-beta\n  Problem\n    Cause\n`;
+  const EVENTS = `eventmodeling\n\ntf 01 ui CartUI\n`;
+  const MIND = `mindmap\n  root((Root))\n    One\n`;
+
+  async function edited(before: string, after: string, edit: () => unknown) {
+    const writeFile = vi.fn(async (_path: string, _code: string) => ({ mtimeMs: 2 }));
+    (globalThis as { archyne?: unknown }).archyne = {
+      workspace: { root: ROOT, autosave: true },
+      writeFile,
+      statFile: async () => ({ mtimeMs: 1 }),
+    };
+    resetWatched();
+    await boot();
+    const stop = startAutosave();
+    try {
+      await adoptFileHere({ path, content: before });
+      expect(store().parseError).toBeNull();
+      setBase(useWorkspace.getState().activeId, 1);
+      await edit();
+      await vi.waitFor(() => expect(writeFile).toHaveBeenCalled(), { timeout: 5000 });
+      expect(writeFile.mock.calls.at(-1)?.[0]).toBe(path);
+      expect(writeFile.mock.calls.at(-1)?.[1]).toContain(after);
+    } finally {
+      stop();
+    }
+  }
+
+  it("a chart drawn from its text", () =>
+    edited(PIE, "Three", () =>
+      store().docApply({ code: `${PIE}  "Three" : 3\n`, select: null }),
+    ));
+  it("a git graph", () =>
+    edited(GIT, "two", () =>
+      store().gitApply({ code: `${GIT}  commit id: "two"\n`, line: 2 }),
+    ));
+  it("a block diagram", () =>
+    edited(BLOCK, "C", () => store().blockApply({ code: `${BLOCK}  c["C"]\n`, select: null })));
+  it("a fishbone diagram", () =>
+    edited(FISH, "Another", () => store().ikApply({ code: `${FISH}    Another\n`, line: 3 })));
+  it("an event model", () =>
+    edited(EVENTS, "AddItem", () =>
+      store().emApply({ code: `${EVENTS}tf 02 cmd AddItem\n`, line: 3 }),
+    ));
+  it("a mindmap, read back to be laid out again", () =>
+    edited(MIND, "Renamed", () => {
+      const one = store().nodes.find((n) => n.data.label === "One")!;
+      store().updateNodeData(one.id, { label: "Renamed" });
+    }));
+  it("a version put back from the history", () =>
+    edited(A, "Older", () =>
+      restoreVersion({
+        id: 1,
+        docId: "d",
+        at: 1,
+        code: `flowchart TD\n  a["Older"]\n`,
+        reason: "saved",
+        name: null,
+      }),
+    ));
+
+  it("every form in src/components says that it edits", () => {
+    const sources = import.meta.glob<string>("./components/**/*.tsx", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const silent = Object.entries(sources)
+      // A template is another diagram put in the place of this one.
+      .filter(([file]) => !/TemplateDialog|\.test\./.test(file))
+      .flatMap(([file, text]) =>
+        text
+          .split("\n")
+          .filter((line) => /\bapplyCode\(/.test(line) && !/\bedit: true\b/.test(line))
+          .map((line) => `${file}: ${line.trim()}`),
+      );
+    expect(silent).toEqual([]);
   });
 });

@@ -2,10 +2,13 @@ import { type NodeProps } from "@xyflow/react";
 import { Label } from "./Label";
 import type { ClassNode, EntityNode, RequirementNode, StateNode } from "../model/types";
 import { requirementRows } from "../model/types";
+import { commentWidth } from "../measureNode";
 import { NodeResize } from "./NodeResize";
 import { useSized } from "./useSized";
 
+import { NodeLinkMark } from "./NodeLinkMark";
 import { SideHandles } from "./SideHandles";
+import { useGraphView } from "./useGraphView";
 import { useRename } from "./useRename";
 import { boxStyleOf, labelStyleOf, readableLabel, styleProps } from "../model/nodeStyle";
 import { edgeColors, useThemeStore } from "../theme";
@@ -60,9 +63,11 @@ function NormalState({
       className="state-node"
       selected={selected}
       styles={data.styles}
+      classes={data.classes}
       onDoubleClick={rename.begin}
     >
       {rename.editing ? rename.field : <Label text={data.label} />}
+      <NodeLinkMark link={data.link} />
       <SideHandles />
     </SizedBox>
   );
@@ -80,6 +85,7 @@ function SizedBox({
   children,
   onDoubleClick,
   styles,
+  classes,
 }: {
   id: string;
   className: string;
@@ -88,12 +94,16 @@ function SizedBox({
   onDoubleClick?: (e: React.MouseEvent) => void;
   /** The node's own `style` declarations, as far as they can be drawn. */
   styles?: string[];
+  /** The `classDef`s it was given, whose declarations come before its own. */
+  classes?: string[];
 }) {
   const sized = useSized(id);
+  const classDefs = useGraphStore((s) => s.classDefs);
+  const declared = [...(classes ?? []).flatMap((c) => classDefs[c] ?? []), ...(styles ?? [])];
   return (
     <div
       className={`${className}${selected ? " selected" : ""}${sized ? " sized" : ""}`}
-      style={boxStyleOf(readableLabel(styleProps(styles ?? [])))}
+      style={boxStyleOf(readableLabel(styleProps(declared)))}
       onDoubleClick={onDoubleClick}
     >
       <NodeResize id={id} visible={selected} />
@@ -106,8 +116,15 @@ export function EntityNodeView({ id, data, selected }: NodeProps<EntityNode>) {
   // The title only: the rows below it are attributes with a syntax of their
   // own, and the inspector is where those are edited.
   const rename = useRename(id, data.label, { multiline: true });
+  const comment = commentWidth(data.attributes);
   return (
-    <SizedBox id={id} className="table-node" selected={selected} styles={data.styles}>
+    <SizedBox
+      id={id}
+      className="table-node"
+      selected={selected}
+      styles={data.styles}
+      classes={data.classes}
+    >
       <div className="table-title" onDoubleClick={rename.begin}>
         {rename.editing ? rename.field : <Label text={data.label} />}
       </div>
@@ -118,6 +135,11 @@ export function EntityNodeView({ id, data, selected }: NodeProps<EntityNode>) {
               <span className="dim">{a.type}</span>
               <span>{a.name}</span>
               <span className="keys">{a.keys.join(",")}</span>
+              {comment > 0 && (
+                <span className="comment" style={{ width: comment }}>
+                  {a.comment}
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -132,7 +154,13 @@ export function ClassNodeView({ id, data, selected }: NodeProps<ClassNode>) {
   // syntax the inspector's textarea already takes.
   const rename = useRename(id, data.label, { multiline: true });
   return (
-    <SizedBox id={id} className="table-node" selected={selected} styles={data.styles}>
+    <SizedBox
+      id={id}
+      className="table-node"
+      selected={selected}
+      styles={data.styles}
+      classes={data.classes}
+    >
       <div className="table-title" onDoubleClick={rename.begin}>
         {(data.annotations ?? []).map((a) => (
           <div key={a} className="class-annotation">
@@ -151,6 +179,7 @@ export function ClassNodeView({ id, data, selected }: NodeProps<ClassNode>) {
           ))}
         </div>
       )}
+      <NodeLinkMark link={data.link} />
       {data.methods.length > 0 && (
         <div className="table-rows">
           {data.methods.map((m, i) => (
@@ -179,16 +208,14 @@ export function RequirementNodeView({ id, data, selected }: NodeProps<Requiremen
   // which the store does when the edit is committed.
   const rename = useRename(id, data.label, { multiline: false });
   const rows = requirementRows(data);
-  // A class's colours first, then the node's own, as `ShapeNodeView` reads
-  // them: the parser took the class's declarations out of `styles`, so that
-  // leaving the class does not leave its colours behind.
-  const classDefs = useGraphStore((s) => s.classDefs);
-  const styles = [
-    ...(data.classes ?? []).flatMap((c) => classDefs[c] ?? []),
-    ...(data.styles ?? []),
-  ];
   return (
-    <SizedBox id={id} className="table-node" selected={selected} styles={styles}>
+    <SizedBox
+      id={id}
+      className="table-node"
+      selected={selected}
+      styles={data.styles}
+      classes={data.classes}
+    >
       <div className="table-title" onDoubleClick={rename.begin}>
         <div className="class-annotation">«{data.reqType}»</div>
         {rename.editing ? rename.field : <Label text={data.label} />}
@@ -220,15 +247,21 @@ export function MarkerDefs() {
   // colours, so they have to be redrawn when the theme flips.
   useThemeStore((s) => s.resolved);
   const { stroke, hollowFill } = edgeColors();
+  // The heads in a colour or at a size of their own, by name.
+  const { edges } = useGraphView();
+  const used = [...new Set(edges.flatMap((e) => [e.markerStart, e.markerEnd]))].filter(
+    (m): m is string => typeof m === "string" && m.includes("__"),
+  );
   // The canvas adapter over `render/markers.ts`. The eleven definitions live
   // there so the SVG renderer emits the same crow's foot this draws; all that
   // is left here is handing them the theme's two colours and letting React
   // insert the result. `dangerouslySetInnerHTML` is the only way to put an
   // already-serialised SVG subtree into the tree, and what goes in is built
-  // from a table in this repository with no input from a document.
+  // from a table in this repository; the one thing a document has a say in, the
+  // colour of a link's head, is escaped there.
   return (
     <svg style={{ position: "absolute", width: 0, height: 0 }}>
-      <defs dangerouslySetInnerHTML={{ __html: markerDefs(stroke, hollowFill) }} />
+      <defs dangerouslySetInnerHTML={{ __html: markerDefs(stroke, hollowFill, used) }} />
     </svg>
   );
 }

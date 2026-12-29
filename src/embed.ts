@@ -1,6 +1,7 @@
 import { useGraphStore } from "./store";
 import { buildExport, DEFAULT_EXPORT_OPTIONS, type ExportOptions } from "./export";
-import { vscodeApi } from "./host";
+import { trustsParent, vscodeApi } from "./host";
+import { useThemeStore } from "./theme";
 
 /**
  * Embed mode: when loaded as `/?embed=1` inside an iframe, Archyne speaks a
@@ -9,12 +10,22 @@ import { vscodeApi } from "./host";
  *   host → archyne : { type: "load",   code }        load a mermaid diagram
  *                    { type: "getCode" }             ask for the current code
  *                    { type: "export", options? }    render an export
+ *                    { type: "theme",  theme }       "light" or "dark": the
+ *                                                    host's, for this session
+ *                                                    only, not saved as the
+ *                                                    person's own choice
  *   archyne → host : { type: "ready" }               bridge is listening
  *                    { type: "loaded" }              load completed
- *                    { type: "change", code }        user edited (debounced)
- *                    { type: "code",   code }        reply to getCode
+ *                    { type: "change", code }        user edited (debounced);
+ *                                                    only after the first load,
+ *                                                    never the loaded text itself
+ *                    { type: "code",   code }        reply to getCode; no
+ *                                                    `code` before the first load
  *                    { type: "exported", format, dataUrl }
  *                    { type: "error",  message }
+ *
+ * `&pan=drag` makes a drag on the empty canvas pan the view, with the
+ * selection rectangle on Shift + drag (see `embedDragPans`).
  *
  * The bridge is **default-deny**: the host must name itself with
  * `&origin=https://host.example` (comma-separate several). Diagram content is
@@ -39,7 +50,7 @@ interface Transport {
 // Re-exported so `embed.ts` stays the one place callers ask about embedding;
 // the answers live in a leaf module because `workspace.ts` needs them too and
 // cannot import this one without a cycle. See `host.ts`.
-export { hostOwnsFile, inWebview, isEmbedded } from "./host";
+export { embedDragPans, hostOwnsFile, inWebview, isEmbedded } from "./host";
 
 /** Wildcard sentinel — accept and reply to any origin. Development only. */
 export const ANY_ORIGIN = "*";
@@ -101,6 +112,15 @@ function transport(): Transport | null {
   if (window.parent === window) return null;
   const target = window.parent;
 
+  // An app that ships Archyne as its own files frames it itself; see
+  // `trustsParent`. What is checked is the sender, not an origin string.
+  if (trustsParent()) {
+    return {
+      post: (msg) => target.postMessage(msg, ANY_ORIGIN),
+      accepts: (e) => e.source === target,
+    };
+  }
+
   const allowed = parseAllowedOrigins(location.search);
   if (allowed === null) {
     console.error(
@@ -141,20 +161,64 @@ export function initEmbedBridge(): void {
   if (!host) return;
   const post = host.post;
 
+  // `change` means the user edited the host's document. Before the first
+  // `load` the canvas holds Archyne's own starting diagram, and while a load
+  // is applying the new code is the host's own text: neither is an edit, and
+  // a host that saves every `change` would write them into its file.
+  let hostLoaded = false;
+  let loading = false;
+  // Only the latest `load` may end the loading state: an older one finishing
+  // after it would otherwise mute or swallow edits to the newer document.
+  let loadToken = 0;
+  let last = useGraphStore.getState().code;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
   window.addEventListener("message", (e: MessageEvent) => {
     if (!host.accepts(e)) return;
-    const msg = e.data as { type?: unknown; code?: unknown; options?: unknown };
+    const msg = e.data as {
+      type?: unknown;
+      code?: unknown;
+      options?: unknown;
+      theme?: unknown;
+    };
     if (!msg || typeof msg.type !== "string") return;
     const s = useGraphStore.getState();
     void (async () => {
       try {
         switch (msg.type) {
-          case "load":
-            await s.applyCode(String(msg.code ?? ""), { record: true });
+          case "load": {
+            const token = ++loadToken;
+            loading = true;
+            // Whatever was pending belongs to the document being replaced.
+            // Cleared now, not after the load: a slow layout would let it
+            // fire mid-load and send the old text over the host's new one.
+            clearTimeout(timer);
+            try {
+              await s.applyCode(String(msg.code ?? ""), { record: true });
+            } finally {
+              if (token === loadToken) loading = false;
+            }
+            if (token === loadToken) {
+              last = useGraphStore.getState().code;
+              hostLoaded = true;
+            }
+            // Every load is answered, even one a newer load overtook.
             post({ type: "loaded" });
             break;
+          }
+          case "theme":
+            // A host that themes itself says which theme it is in, rather
+            // than leaving the canvas to infer it from the colour scheme an
+            // iframe reports, which does not follow every host's switch.
+            if (msg.theme === "light" || msg.theme === "dark") {
+              useThemeStore.setState({ choice: msg.theme, resolved: msg.theme });
+            }
+            break;
           case "getCode":
-            post({ type: "code", code: s.code });
+            // Before the first load there is no document of the host's to
+            // report — the canvas is empty — and a host that saves the reply
+            // would write an empty diagram over its file.
+            post(hostLoaded ? { type: "code", code: s.code } : { type: "code" });
             break;
           case "export": {
             const opts = {
@@ -165,6 +229,7 @@ export function initEmbedBridge(): void {
               edges: s.edges,
               kind: s.kind,
               classDefs: s.classDefs,
+              seqItems: s.seqItems,
             });
             post({ type: "exported", format: opts.format, dataUrl });
             break;
@@ -177,11 +242,10 @@ export function initEmbedBridge(): void {
   });
 
   // Push edits to the host, debounced.
-  let last = useGraphStore.getState().code;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   useGraphStore.subscribe((state) => {
     if (state.code === last) return;
     last = state.code;
+    if (!hostLoaded || loading) return;
     clearTimeout(timer);
     timer = setTimeout(() => post({ type: "change", code: last }), 300);
   });

@@ -1,11 +1,16 @@
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { absoluteBoxes, canGroup, useGraphStore } from "../store";
+import { useLayoutStore } from "../layoutStore";
 import { nearestSegment, type Point } from "../routing";
 import type { AnyNode, FlowEdge } from "../model/types";
 import { isGroup, type DiagramKind, type NodeSeed } from "../model/types";
 import { useT } from "../i18n";
-import { copyNow, pasteFromMenu } from "../clipboard";
+import { copyNow, cutNow, pasteFromMenu } from "../clipboard";
+import { placedByHand } from "../model/diagram";
+import { isUntitled } from "../model/heading";
+import { isLocked } from "../model/order";
+import { canPlace } from "../model/parts";
 import { canCopyImage } from "../export";
 
 export interface MenuState {
@@ -16,6 +21,20 @@ export interface MenuState {
 }
 
 const DEFAULT_SEED: Record<DiagramKind, NodeSeed> = {
+  journey: { type: "fam", what: "task" },
+  radar: { type: "fam", what: "axis" },
+  xychart: { type: "fam", what: "next" },
+  pie: { type: "fam", what: "slice" },
+  railroad: { type: "fam", what: "rule" },
+  agentflow: { type: "shape", shape: "round" },
+  cynefin: { type: "fam", what: "item" },
+  venn: { type: "fam", what: "set" },
+  treeview: { type: "fam", what: "file" },
+  treemap: { type: "fam", what: "item" },
+  packet: { type: "fam", what: "field" },
+  quadrant: { type: "fam", what: "point" },
+  wardley: { type: "fam", what: "component" },
+  gantt: { type: "fam", what: "task" },
   flowchart: { type: "shape", shape: "square" },
   state: { type: "state", stateType: "normal" },
   er: { type: "entity" },
@@ -24,6 +43,16 @@ const DEFAULT_SEED: Record<DiagramKind, NodeSeed> = {
   architecture: { type: "service", icon: "server" },
   c4: { type: "c4", c4Shape: "system" },
   requirement: { type: "requirement", reqType: "requirement" },
+  mindmap: { type: "mindmap", shape: "default" },
+  timeline: { type: "tlperiod" },
+  kanban: { type: "kbcard" },
+  sankey: { type: "sknode" },
+  gitgraph: { type: "gtcommit" },
+  block: { type: "blblock" },
+  usecase: { type: "uccase", shape: "ellipse" },
+  swimlane: { type: "shape", shape: "square" },
+  ishikawa: { type: "ikcause" },
+  eventmodeling: { type: "emframe", entity: "evt" },
 };
 
 /**
@@ -49,6 +78,8 @@ function cornerIndexAt(edge: FlowEdge | undefined, at: Point, nodes: AnyNode[]):
 }
 
 function focusInspectorLabel() {
+  // The field cannot take the focus in a panel that is put away.
+  useLayoutStore.getState().setSideHidden(false);
   requestAnimationFrame(() => document.getElementById("inspector-label")?.focus());
 }
 
@@ -107,6 +138,21 @@ export function ContextMenu({
 
   // Copy leaves a picture and the Mermaid both, and each application takes
   // the one it prefers; these force one, for when that is not the one wanted.
+  const picked = s.nodes.filter((n) => n.selected);
+  const held = picked.length > 0 && picked.every(isLocked);
+  // Where it stands, over what, and whether it stays: only for what is put by hand.
+  const placeItems = placedByHand(s.kind)
+    ? [
+        { label: t("menu.toFront"), action: run(() => s.stackSelection("front")) },
+        { label: t("menu.toBack"), action: run(() => s.stackSelection("back")) },
+        {
+          label: t(held ? "menu.unlock" : "menu.lock"),
+          action: run(() => s.lockSelection(!held)),
+        },
+      ]
+    : [];
+  const cutItem =
+    canPlace(s.kind) && !held ? [{ label: t("menu.cut"), action: run(cutNow) }] : [];
   const copyItems = [
     { label: t("menu.copy"), action: run(() => copyNow()) },
     ...(canCopyImage()
@@ -120,17 +166,22 @@ export function ContextMenu({
       items.push(
         { label: t("menu.rename"), action: run(() => focusInspectorLabel()) },
         { label: t("menu.ungroup"), action: run(() => s.ungroupSelection()) },
+        ...cutItem,
         ...copyItems,
-        {
+        ...placeItems,
+      );
+      if (!held) {
+        items.push({
           label: t("menu.deleteGroup"),
           danger: true,
           action: run(() => s.deleteElement(node.id, "node")),
-        },
-      );
+        });
+      }
     } else {
       items.push(
         { label: t("menu.rename"), action: run(() => focusInspectorLabel()) },
         { label: t("menu.duplicate"), action: run(() => s.duplicateNode(node.id)) },
+        ...cutItem,
         ...copyItems,
       );
       if (node.type === "shape" && node.data.img && onCropImage) {
@@ -142,11 +193,14 @@ export function ContextMenu({
           action: run(() => s.removeFromGroup(node.id)),
         });
       }
-      items.push({
-        label: t("menu.delete"),
-        danger: true,
-        action: run(() => s.deleteElement(node.id, "node")),
-      });
+      items.push(...placeItems);
+      if (!held) {
+        items.push({
+          label: t("menu.delete"),
+          danger: true,
+          action: run(() => s.deleteElement(node.id, "node")),
+        });
+      }
     }
   } else if (menu.target === "selection") {
     const count = s.nodes.filter((n) => n.selected).length;
@@ -157,6 +211,7 @@ export function ContextMenu({
       });
     }
     items.push(
+      ...cutItem,
       ...copyItems,
       {
         label: t("menu.duplicate"),
@@ -165,12 +220,15 @@ export function ContextMenu({
           s.pasteClipboard();
         }),
       },
-      {
+      ...placeItems,
+    );
+    if (!held) {
+      items.push({
         label: t("menu.deleteSelection"),
         danger: true,
         action: run(() => s.deleteSelection()),
-      },
-    );
+      });
+    }
   } else if (menu.target === "edge" && menu.id) {
     const id = menu.id;
     const edge = s.edges.find((e) => e.id === id);
@@ -227,6 +285,14 @@ export function ContextMenu({
         action: run(() => void pasteFromMenu(screenToFlowPosition({ x: menu.x, y: menu.y }))),
       },
       ...copyItems,
+      ...(s.nodes.length > 0 && isUntitled(s.kind, s.code)
+        ? [
+            {
+              label: t("menu.addTitle"),
+              action: run(() => void import("../addTitle").then((m) => m.addTitle())),
+            },
+          ]
+        : []),
       { label: t("menu.autoLayout"), action: run(() => void s.runAutoLayout()) },
     );
   }

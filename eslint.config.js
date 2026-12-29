@@ -11,6 +11,7 @@ export default tseslint.config(
     ignores: [
       "dist/**",
       "dist-host/**",
+      "dist-mcp/**",
       // The VS Code that tests/e2e-vscode-ai.mts downloads: thousands of
       // minified files, enough to run the linter out of memory.
       ".vscode-test/**",
@@ -64,6 +65,17 @@ export default tseslint.config(
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },
       ],
+    },
+  },
+
+  // The service worker: plain JavaScript, copied into the build as it is.
+  {
+    files: ["src/pwa/sw.js"],
+    extends: [js.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "script",
+      globals: globals.serviceworker,
     },
   },
 

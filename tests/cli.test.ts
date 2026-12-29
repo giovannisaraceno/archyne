@@ -58,8 +58,19 @@ describe("archyne CLI argument errors", () => {
   it("non-directory root exits non-zero", async () => {
     expect((await run(["--root", join(dir, "file.txt"), "--no-open"])).code).not.toBe(0);
   });
-  it("mcp without --root exits non-zero", async () => {
-    expect((await run(["mcp"])).code).not.toBe(0);
+  it.each([["--root"], ["--root="], ["--root", "nope"], ["--root=nope"]])(
+    "mcp %s %s exits non-zero, rather than serve the folder it is started in",
+    async (...args) => {
+      const r = await run(["mcp", ...args]);
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/--root needs a folder|Not a folder: .*nope/);
+      expect(r.out).toBe("");
+    },
+  );
+  it("the help names --root: archway looks for it to choose workspace mode", async () => {
+    const r = await run(["--help"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("--root");
   });
   it("without --root port validation is unchanged (port 0 rejected)", async () => {
     const r = await run(["--port", "0", "--no-open"]);

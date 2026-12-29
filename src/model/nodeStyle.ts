@@ -8,11 +8,13 @@
  * diagram itself and survives a re-parse, so it needs none of the endpoint
  * bookkeeping the edge comments do.
  *
- * Only what mermaid has no way of saying goes here. A service in an
+ * Only what mermaid has no way of saying goes here: how a node looks, that it
+ * is locked, and what it is drawn over. A service in an
  * architecture diagram is drawn as a labelled box with its icon inside;
  * Visio and draw.io more often show the icon alone, standing on the canvas
  * with its name beneath, and there is no mermaid syntax for the difference.
  */
+import { fontStack } from "./fonts";
 import { readableOn } from "./importShared";
 
 /**
@@ -38,6 +40,10 @@ export const GROUP_LOOKS: NodeLook[] = ["boxed", "solid", "plain"];
 export interface NodeStyle {
   /** Omitted when boxed, which is what a node is unless told otherwise. */
   look?: NodeLook;
+  /** Held where it is: see model/order.ts. */
+  locked?: true;
+  /** Over the others when positive, under them when negative. */
+  z?: number;
 }
 
 export type NodeStyleMap = Record<string, NodeStyle>;
@@ -47,9 +53,18 @@ const LINE_RE = /^\s*%%\s*graph:nodes\s+(\{.*\})\s*$/m;
 const isLook = (v: unknown): v is NodeLook =>
   typeof v === "string" && (NODE_LOOKS as string[]).includes(v);
 
+/** What of a style is worth writing down: nothing that is so anyway. */
+function told(style: NodeStyle | undefined): NodeStyle {
+  return {
+    ...(style?.look && style.look !== "boxed" ? { look: style.look } : {}),
+    ...(style?.locked ? { locked: true } : {}),
+    ...(style?.z ? { z: style.z } : {}),
+  };
+}
+
 /** Nothing worth writing down: the node looks as it would anyway. */
 export function isPlainNode(style: NodeStyle | undefined): boolean {
-  return !style?.look || style.look === "boxed";
+  return Object.keys(told(style)).length === 0;
 }
 
 export function readNodeStyles(code: string): NodeStyleMap | null {
@@ -60,8 +75,13 @@ export function readNodeStyles(code: string): NodeStyleMap | null {
     const out: NodeStyleMap = {};
     for (const [id, value] of Object.entries(raw)) {
       if (typeof value !== "object" || value === null) continue;
-      const look = (value as { look?: unknown }).look;
-      if (isLook(look) && look !== "boxed") out[id] = { look };
+      const { look, locked, z } = value as Record<string, unknown>;
+      const style = told({
+        ...(isLook(look) ? { look } : {}),
+        ...(locked === true ? { locked } : {}),
+        ...(Number.isSafeInteger(z) ? { z: z as number } : {}),
+      });
+      if (!isPlainNode(style)) out[id] = style;
     }
     return out;
   } catch {
@@ -74,9 +94,9 @@ export function stripNodeStyles(code: string): string {
 }
 
 export function nodeStylesLine(map: NodeStyleMap): string {
-  const written: Record<string, { look: NodeLook }> = {};
+  const written: NodeStyleMap = {};
   for (const [id, style] of Object.entries(map)) {
-    if (!isPlainNode(style)) written[id] = { look: style.look! };
+    if (!isPlainNode(style)) written[id] = told(style);
   }
   return `%% graph:nodes ${JSON.stringify(written)}`;
 }
@@ -94,6 +114,22 @@ export function patchNodeStyles(code: string, map: NodeStyleMap): string {
   const line = nodeStylesLine(Object.fromEntries(useful));
   if (LINE_RE.test(code)) return code.replace(LINE_RE, line);
   return `${code.replace(/\n+$/, "")}\n${line}\n`;
+}
+
+/**
+ * Carry the looks across a rewrite that dropped the line, for the nodes that
+ * still exist: the bargain `carryOverPositions` strikes for places.
+ */
+export function carryOverNodeStyles(
+  oldCode: string,
+  newCode: string,
+  currentIds: Iterable<string>,
+): string {
+  if (readNodeStyles(newCode)) return newCode;
+  const old = Object.entries(readNodeStyles(oldCode) ?? {});
+  const alive = new Set(currentIds);
+  const kept = old.filter(([id]) => alive.has(id));
+  return kept.length > 0 ? patchNodeStyles(newCode, Object.fromEntries(kept)) : newCode;
 }
 
 /**
@@ -117,6 +153,8 @@ export interface DrawnStyle {
   fontSize?: string;
   fontWeight?: string;
   fontStyle?: string;
+  /** A whole stack, its names quoted: see `fonts.ts`. */
+  fontFamily?: string;
   /** Where the words sit across their box: `left`, `center` or `right`. */
   textAlign?: string;
   /** And up and down it: `top`, `middle` or `bottom`. */
@@ -134,6 +172,7 @@ const DRAWN: Record<string, keyof DrawnStyle> = {
   "font-size": "fontSize",
   "font-weight": "fontWeight",
   "font-style": "fontStyle",
+  "font-family": "fontFamily",
   "text-align": "textAlign",
   "vertical-align": "verticalAlign",
   "white-space": "whiteSpace",
@@ -147,6 +186,8 @@ export function styleProps(decls: string[]): DrawnStyle {
     const key = DRAWN[d.slice(0, idx).trim()];
     if (key) out[key] = d.slice(idx + 1).trim();
   }
+  // Written into markup and stylesheets, so only what is a list of names.
+  if (out.fontFamily) out.fontFamily = fontStack(out.fontFamily);
   return out;
 }
 
@@ -166,6 +207,16 @@ export function readableLabel(s: DrawnStyle): DrawnStyle {
   return color ? { ...s, color } : s;
 }
 
+/**
+ * The colour of an icon that has none of its own: the border's, as Mermaid draws
+ * it, or one that can be read on what it stands on.
+ */
+export function iconInk(s: DrawnStyle, plated: boolean): string | undefined {
+  const none = (v?: string) => !v || v === "none" || v === "transparent";
+  if (!none(s.stroke)) return s.stroke;
+  return (plated && !none(s.fill) && readableOn(s.fill!)) || undefined;
+}
+
 /** What a label is drawn with, as inline style for the element holding it. */
 export function labelStyleOf(s: DrawnStyle): React.CSSProperties {
   return {
@@ -173,6 +224,7 @@ export function labelStyleOf(s: DrawnStyle): React.CSSProperties {
     ...(s.fontSize ? { fontSize: s.fontSize } : {}),
     ...(s.fontWeight ? { fontWeight: s.fontWeight } : {}),
     ...(s.fontStyle ? { fontStyle: s.fontStyle } : {}),
+    ...(s.fontFamily ? { fontFamily: s.fontFamily } : {}),
     ...(s.whiteSpace === "nowrap" ? { whiteSpace: "nowrap" as const } : {}),
     ...(s.textAlign === "left" || s.textAlign === "right" || s.textAlign === "center"
       ? { textAlign: s.textAlign }

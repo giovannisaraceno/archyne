@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { familyModule, isFamily } from "./model/families";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { Toolbar } from "./components/Toolbar";
 import { DocumentTabs } from "./components/DocumentTabs";
@@ -6,16 +7,19 @@ import { Palette } from "./components/Palette";
 import { CanvasView } from "./components/CanvasView";
 import { CodePanel } from "./components/CodePanel";
 import { SideResizer } from "./components/SideResizer";
-import { Inspector } from "./components/Inspector";
 import { StatusAnnouncer } from "./components/StatusAnnouncer";
-import { loadInitialCode, useGraphStore } from "./store";
+import { forgetShareInAddress, loadInitialCode, useGraphStore } from "./store";
+import { sharedCodeIn } from "./share";
+import { consumeLaunchedFiles } from "./pwa/launch";
+import { startHistory } from "./history/recorder";
 import { measureNode } from "./measureNode";
 import {
-  buildExport,
-  DEFAULT_EXPORT_OPTIONS,
-  exportDataUrlForTest,
-  type ExportOptions,
-} from "./export";
+  blockModule,
+  eventModelingModule,
+  gitGraphModule,
+  ishikawaModule,
+} from "./model/diagram";
+import { buildExport, DEFAULT_EXPORT_OPTIONS, type ExportOptions } from "./export";
 import { useThemeStore } from "./theme";
 import { hostOwnsFile, initEmbedBridge, isEmbedded } from "./embed";
 import { useLayoutStore } from "./layoutStore";
@@ -26,22 +30,36 @@ import {
   adoptFileHere,
   bindActiveDocument,
   openFileHere,
+  openSharedHere,
   unsavedDocuments,
 } from "./documents";
 import { toast, toastError } from "./toast";
 import { Toasts } from "./components/Toasts";
-import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { useT } from "./i18n";
 import { singleKeyShortcutsEnabled } from "./prefs";
 import { watchDisk } from "./diskWatch";
-import { copyNow } from "./clipboard";
+import { copyNow, cutNow } from "./clipboard";
+import { printNow } from "./printNow";
+import { present, usePresenting } from "./present/state";
+
+// After the page is drawn: it is about what is picked, and nothing is yet.
+const Inspector = lazy(() =>
+  import("./components/Inspector").then((m) => ({ default: m.Inspector })),
+);
+const Presentation = lazy(() =>
+  import("./present/Presentation").then((m) => ({ default: m.Presentation })),
+);
+const ShortcutsDialog = lazy(() =>
+  import("./components/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })),
+);
 
 export default function App() {
   const applyCode = useGraphStore((s) => s.applyCode);
   // Declared above the effects that reference it, not alongside the other
   // render-time reads further down.
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const presenting = usePresenting((s) => s.on);
   const [showPalette, setShowPalette] = useState(false);
 
   useEffect(() => {
@@ -53,13 +71,42 @@ export default function App() {
     bindActiveDocument();
     // A host sends the document it owns, a moment later. Drawing ours first
     // is a flash of a diagram the user did not open — so the splash stays up
-    // until the real one lands, which is what `booted` already means.
-    if (hostOwnsFile()) return;
+    // until the real one lands, which is what `booted` already means. That
+    // holds for an embedding page as much as for the VS Code webview: there
+    // the sample could even land after the host's document and replace it.
+    if (isEmbedded()) return;
     void applyCode(initial);
   }, [applyCode]);
 
   useEffect(() => {
     if (isEmbedded()) initEmbedBridge();
+  }, []);
+
+  useEffect(() => {
+    // A share link pasted into the address bar of a tab that is already
+    // open changes only the fragment: no reload, so no boot to read it.
+    if (isEmbedded()) return;
+    const onHash = () => {
+      const shared = sharedCodeIn(location);
+      if (!shared) return;
+      forgetShareInAddress();
+      void openSharedHere(shared);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    // Restore points taken on their own: a baseline when a document comes on
+    // screen, and one every few minutes while it is being edited.
+    if (isEmbedded()) return;
+    return startHistory();
+  }, []);
+
+  useEffect(() => {
+    // Files the operating system opened with the installed web app. Declared
+    // after the workspace is built (the first effect), which it opens into.
+    if (!isEmbedded()) consumeLaunchedFiles();
   }, []);
 
   useEffect(() => {
@@ -116,7 +163,6 @@ export default function App() {
         const s = useGraphStore.getState();
         return s.nodes.length > 0 && s.nodes.every((n) => n.measured?.width);
       },
-      exportPng: () => exportDataUrlForTest(useGraphStore.getState().nodes),
       /** Drive the real export pipeline, either source, from a browser test. */
       exportWith: (opts: Partial<ExportOptions>) => {
         const s = useGraphStore.getState();
@@ -124,6 +170,7 @@ export default function App() {
           edges: s.edges,
           kind: s.kind,
           classDefs: s.classDefs,
+          seqItems: s.seqItems,
         });
       },
       store: useGraphStore,
@@ -163,6 +210,19 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // From a field as well: a page is printed wherever the caret is. In a host
+      // the key is the host's, and VS Code opens a file with it.
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+        if (isEmbedded()) return;
+        e.preventDefault();
+        printNow();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        present();
+        return;
+      }
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return;
       const s = useGraphStore.getState();
@@ -205,6 +265,10 @@ export default function App() {
         if (window.getSelection()?.toString()) return;
         e.preventDefault();
         copyNow();
+      } else if (key === "x") {
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        cutNow();
       } else if (key === "d") {
         e.preventDefault();
         s.copySelection();
@@ -241,10 +305,185 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  useEffect(() => {
+    // A mindmap grows from the keyboard, as mindmap tools do: Tab a child,
+    // Enter a sibling, Alt+↑/↓ to reorder. Only with the focus on the canvas
+    // — or on nothing, which is where it is after an idea was just added and
+    // redrawn — and one idea selected. Tab in a panel still moves the focus,
+    // and Escape (which clears the selection) gives it back.
+    //
+    // In the capture phase, ahead of React Flow: Enter on a node that has the
+    // focus is React Flow's "select this node", and the focus stays on the
+    // node that was clicked — so a sibling meant for the idea just added went
+    // to the one clicked before it.
+    const onMindmapKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return;
+      const s = useGraphStore.getState();
+      const onCanvas = el === document.body || Boolean(el.closest?.(".react-flow"));
+      if (
+        s.kind !== "mindmap" &&
+        s.kind !== "timeline" &&
+        s.kind !== "kanban" &&
+        s.kind !== "sankey" &&
+        s.kind !== "gitgraph" &&
+        s.kind !== "block" &&
+        s.kind !== "ishikawa" &&
+        s.kind !== "eventmodeling" &&
+        !isFamily(s.kind)
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || !onCanvas) return;
+      const chosen = s.nodes.filter((n) => n.selected);
+      if (chosen.length !== 1) return;
+      const id = chosen[0].id;
+      const act = (run: () => void) => {
+        e.preventDefault();
+        e.stopPropagation();
+        run();
+      };
+      // An event model: Enter the frame that usually follows this one, Alt
+      // and an arrow to move it along the timeline.
+      // The families in model/families.ts: Enter what usually comes next,
+      // Alt and an arrow to move the node picked, as their modules say.
+      if (isFamily(s.kind)) {
+        const family = familyModule(s.kind);
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (e.key === "Tab" && !e.altKey && !e.shiftKey && family?.inside) {
+          const edit = family.inside(s.code, chosen[0]);
+          if (edit) act(() => s.docApply(edit));
+        } else if (e.key === "Enter" && !e.altKey && !e.shiftKey && family?.add) {
+          act(() => s.famAdd("next"));
+        } else if (e.altKey && (back || on) && family?.move) {
+          const moved = family.move(s.code, chosen[0], back ? -1 : 1);
+          if (moved) act(() => s.docApply(moved));
+        }
+        return;
+      }
+      if (s.kind === "eventmodeling") {
+        const node = chosen[0];
+        if (node.type !== "emframe") return;
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        const em = eventModelingModule();
+        if (!em) return;
+        if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.emAdd(em.NEXT_ENTITY[node.data.entity]));
+        } else if (e.altKey && (back || on)) {
+          const moved = em.moveFrame(s.code, node.data.line, back ? -1 : 1);
+          if (moved) act(() => s.emApply(moved));
+        }
+        return;
+      }
+      // A fishbone, as a mindmap: Tab a cause inside, Enter a node after,
+      // Alt and an arrow to move one past its sibling.
+      if (s.kind === "ishikawa") {
+        const node = chosen[0];
+        if (node.type !== "iknode") return;
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (e.key === "Tab" && !e.altKey && !e.shiftKey) {
+          act(() => s.ikAdd("inside"));
+        } else if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.ikAdd(node.data.depth === 0 ? "inside" : "after"));
+        } else if (e.altKey && (back || on)) {
+          const moved = ishikawaModule()?.moveNode(s.code, node.data.line, back ? -1 : 1);
+          if (moved) act(() => s.ikApply(moved));
+        }
+        return;
+      }
+      // A block diagram: Enter a block beside this one (inside it, for a
+      // group), Alt and an arrow to swap it with its neighbour in the grid.
+      if (s.kind === "block") {
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.blockAdd("block"));
+        } else if (e.altKey && (back || on)) {
+          const moved = blockModule()?.moveItem(s.code, id, back ? -1 : 1);
+          if (moved) act(() => s.blockApply(moved));
+        }
+        return;
+      }
+      // A git graph: Enter a commit after this one, Alt and an arrow to move
+      // it a step back or on — past a checkout, onto the other branch.
+      if (s.kind === "gitgraph") {
+        const node = chosen[0];
+        if (node.type !== "gtcommit") return;
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.gitAddCommit());
+        } else if (e.altKey && (back || on)) {
+          const git = gitGraphModule();
+          const moved = git?.moveCommit(s.code, node.data.line, back ? -1 : 1);
+          if (moved) act(() => s.gitApply(moved));
+        }
+        return;
+      }
+      // A sankey diagram: Enter a node fed by this one.
+      if (s.kind === "sankey") {
+        if (chosen[0].type === "sknode" && e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.addSankeyFlow({ from: id }));
+        }
+        return;
+      }
+      // A timeline the same way: Enter a period after this one, Tab an event
+      // in it, Alt and an arrow along the axis to move it.
+      if (s.kind === "timeline") {
+        if (chosen[0].type !== "tlperiod") return;
+        const back = e.key === "ArrowLeft" || e.key === "ArrowUp";
+        const on = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.addTimelinePeriod({ afterId: id }));
+        } else if (e.key === "Tab" && !e.altKey && !e.shiftKey) {
+          act(() => s.addTimelineEvent(id));
+        } else if (e.altKey && (back || on)) {
+          act(() => s.moveTimelinePeriod(id, back ? -1 : 1));
+        }
+        return;
+      }
+      // A board: Enter a card after this one, Alt and an arrow to move it a
+      // place up or down, or a column left or right.
+      if (s.kind === "kanban") {
+        if (chosen[0].type !== "kbcard") return;
+        const steps: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = {
+          ArrowLeft: [-1, 0],
+          ArrowRight: [1, 0],
+          ArrowUp: [0, -1],
+          ArrowDown: [0, 1],
+        };
+        if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+          act(() => s.addKanbanCard({ afterId: id }));
+        } else if (e.altKey && steps[e.key]) {
+          const [dx, dy] = steps[e.key];
+          // Right is the next column in a left-to-right board, the one
+          // before in a right-to-left page.
+          const flip = dx !== 0 && document.dir === "rtl" ? -1 : 1;
+          act(() => s.stepKanbanCard(id, (dx * flip) as -1 | 0 | 1, dy));
+        }
+        return;
+      }
+      if (e.key === "Tab" && !e.altKey && !e.shiftKey) {
+        act(() => s.addMindmapNode({ parentId: id }));
+      } else if (e.key === "Enter" && !e.altKey && !e.shiftKey) {
+        act(() => s.addMindmapNode({ afterId: id }));
+      } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        act(() => s.moveMindmapNode(id, e.key === "ArrowUp" ? -1 : 1));
+      }
+    };
+    window.addEventListener("keydown", onMindmapKey, true);
+    return () => window.removeEventListener("keydown", onMindmapKey, true);
+  }, []);
+
   const booted = useGraphStore((s) => s.booted);
   const paletteOpen = useLayoutStore((s) => s.paletteOpen);
   const sideOpen = useLayoutStore((s) => s.sideOpen);
   const sideWidth = useLayoutStore((s) => s.sideWidth);
+  const paletteHidden = useLayoutStore((s) => s.paletteHidden);
+  const sideHidden = useLayoutStore((s) => s.sideHidden);
   const closeDrawers = useLayoutStore((s) => s.closeDrawers);
   const sideRef = useRef<HTMLElement>(null);
   const t = useT();
@@ -261,7 +500,7 @@ export default function App() {
       <div className="app">
         <Toolbar />
         <div
-          className={`main${paletteOpen ? " palette-open" : ""}${sideOpen ? " side-open" : ""}`}
+          className={`main${paletteOpen ? " palette-open" : ""}${sideOpen ? " side-open" : ""}${paletteHidden ? " palette-hidden" : ""}${sideHidden ? " side-hidden" : ""}`}
           // Unset until the divider is dragged, so the stylesheet's own
           // responsive widths stay in charge for anyone who never drags it.
           style={
@@ -282,7 +521,9 @@ export default function App() {
           <SideResizer targetRef={sideRef} />
           <aside ref={sideRef} className="side" aria-label={t("panel.sourceAndInspector")}>
             <CodePanel />
-            <Inspector />
+            <Suspense fallback={<section className="inspector" />}>
+              <Inspector />
+            </Suspense>
           </aside>
           {/* Only rendered while a drawer is open, and only reachable at the
               narrow breakpoint where drawers exist. */}
@@ -312,7 +553,16 @@ export default function App() {
         </div>
         <StatusAnnouncer />
         <Toasts />
-        {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
+        {presenting && (
+          <Suspense fallback={null}>
+            <Presentation />
+          </Suspense>
+        )}
+        {showShortcuts && (
+          <Suspense fallback={null}>
+            <ShortcutsDialog onClose={() => setShowShortcuts(false)} />
+          </Suspense>
+        )}
         {showPalette && <CommandPalette onClose={() => setShowPalette(false)} />}
       </div>
     </ReactFlowProvider>

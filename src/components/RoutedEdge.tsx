@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { BaseEdge, EdgeLabelRenderer, useReactFlow, type EdgeProps } from "@xyflow/react";
 import type { FlowEdge } from "../model/types";
 import {
@@ -20,8 +20,10 @@ import {
   type FaceReach,
 } from "../orthogonal";
 import { allEnds, allRoutes, faceReach, settleCorners } from "../routes";
-import { allLabels, midpointOf } from "../labels";
-import { labelLines } from "../model/label";
+import { allEndLabels, allLabels, midpointOf } from "../labels";
+import "./endLabel.css";
+import { mathVersion, onMath } from "../render/mathBox";
+import { Label } from "./Label";
 import { crossings } from "../jumps";
 import { edgeColors } from "../theme";
 import { clearGuides, computeSnap, GRID, setGuides, type Box } from "../guides";
@@ -69,6 +71,7 @@ export function RoutedEdge({
   selected,
   data,
   label,
+  labelStyle,
 }: EdgeProps<FlowEdge>) {
   const { screenToFlowPosition, getZoom } = useReactFlow();
   const addWaypoint = useGraphStore((s) => s.addWaypoint);
@@ -162,7 +165,10 @@ export function RoutedEdge({
   // decide alone. What the file remembers is the offset from the middle, so
   // a label the user placed follows its route when the nodes move.
   const middle = drawn.length === 0 ? { x: sourceX, y: sourceY } : midpointOf(drawn);
+  // Asked again once a formula has been read, and has the size it is drawn at.
+  useSyncExternalStore(onMath, mathVersion);
   const shown = allLabels(nodes, edges, kind).get(id)?.at ?? middle;
+  const endWords = allEndLabels(nodes, edges, kind).get(id) ?? [];
   const labelX = shown.x;
   const labelY = shown.y;
   const pal = edgeColors();
@@ -463,6 +469,9 @@ export function RoutedEdge({
         id={id}
         path={path}
         style={style}
+        // In a colour of its own, which selecting it must not hide: it is
+        // selected while the colour is being chosen.
+        className={style?.stroke && style.stroke !== pal.stroke ? "own-colour" : undefined}
         markerEnd={markerEnd}
         markerStart={markerStart}
         interactionWidth={14}
@@ -481,7 +490,7 @@ export function RoutedEdge({
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               background: pal.labelBg,
-              color: selected ? undefined : pal.labelFill,
+              color: selected ? undefined : (labelStyle?.color ?? pal.labelFill),
             }}
             title={editable ? t("edge.moveLabel") : undefined}
             onPointerDown={(e) => {
@@ -524,13 +533,24 @@ export function RoutedEdge({
             }}
           >
             {/* Broken where Mermaid breaks it, as the plate was measured. */}
-            {labelLines(String(label)).map((line, i) => (
-              <Fragment key={i}>
-                {i > 0 && <br />}
-                {line}
-              </Fragment>
-            ))}
+            <Label text={String(label)} markdown={Boolean(data?.markdown)} />
           </div>
+        </EdgeLabelRenderer>
+      )}
+      {endWords.length > 0 && (
+        <EdgeLabelRenderer>
+          {endWords.map(({ text, at }, i) => (
+            <div
+              key={i}
+              className="end-label"
+              style={{
+                transform: `translate(-50%, -50%) translate(${at.x}px, ${at.y}px)`,
+                color: pal.labelFill,
+              }}
+            >
+              {text}
+            </div>
+          ))}
         </EdgeLabelRenderer>
       )}
       {/* Pull the line anywhere and the run under the pointer slides, which

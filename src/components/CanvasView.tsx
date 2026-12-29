@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ContextMenu, type MenuState } from "./ContextMenu";
-import { CropDialog } from "./CropDialog";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { MindmapEdgeSlot, MindmapNodeSlot } from "./mindmap/lazy";
+import { TimelinePeriodSlot, TimelineSectionSlot, TimelineTitleSlot } from "./timeline/lazy";
+import { KanbanCardSlot, KanbanColumnSlot } from "./kanban/lazy";
+import { SankeyFlowSlot, SankeyNodeSlot } from "./sankey/lazy";
+import { GitBranchSlot, GitCommitSlot, GitLinkSlot } from "./gitgraph/lazy";
+import { UcActorSlot, UcCaseSlot } from "./usecase/lazy";
+import { IkBonesSlot, IkNodeSlot } from "./ishikawa/lazy";
+import { EmFrameSlot, EmLanesSlot, EmRelationSlot } from "./eventmodeling/lazy";
+import { FAMILY_EDGE_TYPES, FAMILY_NODE_TYPES } from "./families/catalogue";
+import type { MenuState } from "./ContextMenu";
 import {
   Background,
   ConnectionMode,
@@ -10,10 +18,12 @@ import {
   ReactFlow,
   SelectionMode,
   useReactFlow,
+  type EdgeChangeset,
+  type NodeChangeset,
   type NodeTypes,
 } from "@xyflow/react";
 import { useRef } from "react";
-import { useGraphStore } from "../store";
+import { formFamily, useGraphStore } from "../store";
 import type { AnyNode, DiagramKind, FlowEdge, NodeSeed } from "../model/types";
 import { GroupNodeView, ShapeNodeView } from "./ShapeNode";
 import {
@@ -31,18 +41,27 @@ import { SequenceOverlay } from "./SequenceOverlay";
 import { useKeyboardConnect } from "./useKeyboardConnect";
 import { useDragGuides } from "./useDragGuides";
 import { useCoarsePointer } from "./useMediaQuery";
+import { embedDragPans } from "../host";
 import { GuideLines } from "./GuideLines";
+import { Heading } from "./Heading";
 import { GRID } from "../guides";
 import { MermaidPreview } from "./MermaidPreview";
 import { useT } from "../i18n";
 import type { EdgeTypes } from "@xyflow/react";
+import { diagramFont } from "../model/fonts";
 import { isGroup } from "../model/types";
 import { pasteFrom } from "../clipboard";
 import { addSeed } from "../iconPicture";
+import { isLocked } from "../model/order";
 import { stacked } from "../stacking";
 import { MIN_ZOOM } from "../zoom";
 import { CONNECT_RADIUS } from "../reconnect";
 import { useCanvasTool, useCanvasToolKeys, usePanning } from "./useCanvasTool";
+
+const ContextMenu = lazy(() =>
+  import("./ContextMenu").then((m) => ({ default: m.ContextMenu })),
+);
+const CropDialog = lazy(() => import("./CropDialog").then((m) => ({ default: m.CropDialog })));
 
 const nodeTypes: NodeTypes = {
   shape: ShapeNodeView,
@@ -56,6 +75,22 @@ const nodeTypes: NodeTypes = {
   c4: C4NodeView,
   requirement: RequirementNodeView,
   note: NoteNodeView,
+  mindmap: MindmapNodeSlot,
+  tlperiod: TimelinePeriodSlot,
+  tlsection: TimelineSectionSlot,
+  tltitle: TimelineTitleSlot,
+  kbcolumn: KanbanColumnSlot,
+  kbcard: KanbanCardSlot,
+  sknode: SankeyNodeSlot,
+  gtcommit: GitCommitSlot,
+  gtbranch: GitBranchSlot,
+  ucactor: UcActorSlot,
+  uccase: UcCaseSlot,
+  iknode: IkNodeSlot,
+  ikbones: IkBonesSlot,
+  emframe: EmFrameSlot,
+  emlanes: EmLanesSlot,
+  ...FAMILY_NODE_TYPES,
 };
 
 const edgeTypes: EdgeTypes = {
@@ -67,6 +102,11 @@ const edgeTypes: EdgeTypes = {
   // box and crossed it.
   parallel: RoutedEdge,
   routed: RoutedEdge,
+  mindmap: MindmapEdgeSlot,
+  skflow: SankeyFlowSlot,
+  gtlink: GitLinkSlot,
+  emrel: EmRelationSlot,
+  ...FAMILY_EDGE_TYPES,
 };
 
 /**
@@ -83,6 +123,20 @@ const edgeTypes: EdgeTypes = {
 const MINIMAP_SIZE = { width: 148, height: 104 };
 
 const DEFAULT_SEED: Record<DiagramKind, NodeSeed> = {
+  journey: { type: "fam", what: "task" },
+  radar: { type: "fam", what: "axis" },
+  xychart: { type: "fam", what: "next" },
+  pie: { type: "fam", what: "slice" },
+  railroad: { type: "fam", what: "rule" },
+  agentflow: { type: "shape", shape: "round" },
+  cynefin: { type: "fam", what: "item" },
+  venn: { type: "fam", what: "set" },
+  treeview: { type: "fam", what: "file" },
+  treemap: { type: "fam", what: "item" },
+  packet: { type: "fam", what: "field" },
+  quadrant: { type: "fam", what: "point" },
+  wardley: { type: "fam", what: "component" },
+  gantt: { type: "fam", what: "task" },
   flowchart: { type: "shape", shape: "square" },
   state: { type: "state", stateType: "normal" },
   er: { type: "entity" },
@@ -91,6 +145,16 @@ const DEFAULT_SEED: Record<DiagramKind, NodeSeed> = {
   architecture: { type: "service", icon: "server" },
   c4: { type: "c4", c4Shape: "system" },
   requirement: { type: "requirement", reqType: "requirement" },
+  mindmap: { type: "mindmap", shape: "default" },
+  timeline: { type: "tlperiod" },
+  kanban: { type: "kbcard" },
+  sankey: { type: "sknode" },
+  gitgraph: { type: "gtcommit" },
+  block: { type: "blblock" },
+  usecase: { type: "uccase", shape: "ellipse" },
+  swimlane: { type: "shape", shape: "square" },
+  ishikawa: { type: "ikcause" },
+  eventmodeling: { type: "emframe", entity: "evt" },
 };
 
 /**
@@ -115,8 +179,18 @@ export function CanvasView() {
   const arranging = useGraphStore((s) => s.arranging);
   const accTitle = useGraphStore((s) => s.accTitle);
   const accDescr = useGraphStore((s) => s.accDescr);
-  const onNodesChange = useGraphStore((s) => s.onNodesChange);
-  const onEdgesChange = useGraphStore((s) => s.onEdgesChange);
+  const applyNodes = useGraphStore((s) => s.onNodesChange);
+  const applyEdges = useGraphStore((s) => s.onEdgesChange);
+  // React Flow 13 hands its changes over as a changeset; the store takes the
+  // array the app's own panels build too.
+  const onNodesChange = useCallback(
+    (changes: NodeChangeset<AnyNode>) => applyNodes(changes.toArray()),
+    [applyNodes],
+  );
+  const onEdgesChange = useCallback(
+    (changes: EdgeChangeset<FlowEdge>) => applyEdges(changes.toArray()),
+    [applyEdges],
+  );
   const onConnect = useGraphStore((s) => s.onConnect);
   const onNodeDragStop = useGraphStore((s) => s.onNodeDragStop);
   const addNode = useGraphStore((s) => s.addNode);
@@ -181,10 +255,14 @@ export function CanvasView() {
   const coarse = useCoarsePointer();
   useCanvasToolKeys();
   const panning = usePanning();
+  const face = useGraphStore((s) => diagramFont(s.code));
   const tool = useCanvasTool((s) => s.tool);
   const setTool = useCanvasTool((s) => s.setTool);
   /** The end of a connection being moved shows every connection point too. */
   const reconnecting = useGraphStore((s) => s.reconnecting);
+  // A touchscreen, or a host that asked for it (`&pan=drag`): a plain drag
+  // on the empty canvas pans, and Shift + drag still draws the rectangle.
+  const dragPans = coarse || embedDragPans();
   const unsupported = useGraphStore((s) => s.unsupported);
   const parseError = useGraphStore((s) => s.parseError);
   const code = useGraphStore((s) => s.code);
@@ -216,8 +294,20 @@ export function CanvasView() {
   const layered = useMemo(() => stacked(nodes, edges), [nodes, edges]);
   const flowNodes = useMemo(() => {
     const changed = new Set(aiHighlight?.nodes ?? []);
-    if (!connect.source && changed.size === 0) return layered.nodes;
-    return layered.nodes.map((n) => {
+    const held = layered.nodes.some(isLocked)
+      ? layered.nodes.map((n) =>
+          isLocked(n)
+            ? {
+                ...n,
+                className: `${n.className ?? ""} locked`.trim(),
+                draggable: false,
+                deletable: false,
+              }
+            : n,
+        )
+      : layered.nodes;
+    if (!connect.source && changed.size === 0) return held;
+    return held.map((n) => {
       const extra = [
         n.id === connect.source ? "connect-source" : "",
         changed.has(n.id) ? "ai-changed" : "",
@@ -238,13 +328,17 @@ export function CanvasView() {
   }, [layered, aiHighlight]);
 
   if (unsupported) {
+    const form = formFamily(unsupported);
     // Valid Mermaid we cannot edit visually. Render it rather than refusing
     // the file; the code panel stays fully editable.
     return (
       <main className="canvas-wrap read-only" aria-label={t("canvas.label")}>
         <div className="read-only-banner" role="status">
-          <strong>{t("unsupported.title", { type: unsupported })}</strong>
-          <span>{t("unsupported.body")}</span>
+          {/* A gantt or pie chart has its editor — the list — just not here. */}
+          <strong>
+            {form ? t(`${form}.bannerTitle`) : t("unsupported.title", { type: unsupported })}
+          </strong>
+          <span>{t(form ? `${form}.bannerBody` : "unsupported.body")}</span>
         </div>
         <MermaidPreview code={code} className="read-only-preview" />
       </main>
@@ -253,6 +347,7 @@ export function CanvasView() {
 
   return (
     <main
+      style={face ? ({ "--diagram-font": face } as React.CSSProperties) : undefined}
       className={`canvas-wrap${connecting || reconnecting ? " connecting" : ""}${panning ? " panning" : ""}`}
       /* A diagram's own accessible title names the region when the author
          gave one — "Payment flow — diagram canvas" rather than the same
@@ -275,6 +370,9 @@ export function CanvasView() {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        // Where a mindmap node sits is the tree's to say; connecting one to
+        // another is how it moves.
+        nodesDraggable={kind !== "mindmap" && kind !== "timeline"}
         onConnectStart={() => setConnecting(true)}
         onConnectEnd={(event, connection) => {
           setConnecting(false);
@@ -362,13 +460,13 @@ export function CanvasView() {
            right button. A touchscreen has neither of those buttons, so there
            the same gesture has to pan — otherwise a finger only ever draws a
            marquee and the diagram cannot be moved at all. */
-        selectionOnDrag={!coarse && !panning}
+        selectionOnDrag={!dragPans && !panning}
         selectionMode={SelectionMode.Partial}
         /* With the hand (H, or Space held) a left drag pans as well, from
            anywhere: the boxes and lines under it are made inert in the
            stylesheet, so the press reaches the canvas behind them. Space is
            ours, not React Flow's, so that it works the same as the button. */
-        panOnDrag={coarse || panning ? true : [1, 2]}
+        panOnDrag={dragPans || panning ? true : [1, 2]}
         panActivationKeyCode={null}
         onMove={() => (panMovedRef.current = true)}
         connectionMode={ConnectionMode.Loose}
@@ -376,11 +474,19 @@ export function CanvasView() {
         snapToGrid
         snapGrid={[GRID, GRID]}
         fitView
+        // React Flow 13 lifts a selected edge, and the edges of a selected
+        // node, above the nodes; 12 did not. Kept as it was: a line drawn
+        // over the boxes it joins hides their labels.
+        elevateEdgesOnSelect={false}
+        // Nor a selected node: what is under another is seen under it, or
+        // "Send to back" would seem to do nothing to the node just sent.
+        elevateNodesOnSelect={false}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={["Delete", "Backspace"]}
       >
         <Background gap={18} />
         <GuideLines />
+        <Heading />
         {kind === "sequence" && <SequenceOverlay />}
         <Controls>
           {/* One button, the pointer or the hand, whichever is in use: a
@@ -407,9 +513,15 @@ export function CanvasView() {
         <MiniMap pannable zoomable style={MINIMAP_SIZE} />
       </ReactFlow>
       {menu && (
-        <ContextMenu menu={menu} onClose={() => setMenu(null)} onCropImage={setCropping} />
+        <Suspense fallback={null}>
+          <ContextMenu menu={menu} onClose={() => setMenu(null)} onCropImage={setCropping} />
+        </Suspense>
       )}
-      {cropping && <CropDialog nodeId={cropping} onClose={() => setCropping(null)} />}
+      {cropping && (
+        <Suspense fallback={null}>
+          <CropDialog nodeId={cropping} onClose={() => setCropping(null)} />
+        </Suspense>
+      )}
 
       {/* Arranging runs the layout engine, which takes its time on a large
           drawing. Laid over the canvas and inert, so the drawing underneath

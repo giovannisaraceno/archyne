@@ -11,6 +11,8 @@ const GROUPS: Array<{ title: MessageKey; rows: Array<[string, MessageKey]> }> = 
       ["Ctrl+S", "toolbar.save"],
       ["Ctrl+Shift+S", "toolbar.saveAs"],
       ["Ctrl+E", "toolbar.export"],
+      ["Ctrl+P", "toolbar.print"],
+      ["Ctrl+Alt+Enter", "toolbar.present"],
     ],
   },
   {
@@ -18,6 +20,7 @@ const GROUPS: Array<{ title: MessageKey; rows: Array<[string, MessageKey]> }> = 
     rows: [
       ["Ctrl+Z", "toolbar.undo"],
       ["Ctrl+Y", "toolbar.redo"],
+      ["Ctrl+X", "menu.cut"],
       ["Ctrl+C", "menu.copy"],
       ["Ctrl+V", "menu.paste"],
       ["Ctrl+D", "menu.duplicate"],
@@ -63,7 +66,14 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   return (
     <Modal title={t("shortcuts.title")} onClose={onClose} className="shortcuts">
-      <div className="modal-body shortcuts-body">
+      {/* Focusable, so that the arrows scroll it: there is nothing in it to
+          tab to, and in a low window it is longer than the dialog. */}
+      <div
+        className="modal-body shortcuts-body"
+        tabIndex={0}
+        role="region"
+        aria-label={t("shortcuts.title")}
+      >
         {GROUPS.map((group) => (
           <section key={group.title}>
             <h3 className="panel-title">{t(group.title)}</h3>

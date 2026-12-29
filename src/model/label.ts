@@ -11,34 +11,25 @@
  *
  * This is deliberately not `dangerouslySetInnerHTML`: diagram text is
  * untrusted — it arrives from files, from imports, and from agents over MCP —
- * so the string is split into lines and the handful of named entities are
- * decoded, and everything else stays literal text. There is no path here that
- * can put markup from a diagram into the document.
+ * so the string is split into lines and the named characters are decoded, and
+ * everything else stays literal text. The labels Mermaid draws as HTML go
+ * through `labelRuns` in `markdownLabel.ts`, which reads their markup into
+ * styles and keeps to the same rule: there is no path that can put markup from
+ * a diagram into the document.
  */
-const ENTITIES: Record<string, string> = {
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-  "&#39;": "'",
-  "&apos;": "'",
-  "&nbsp;": " ",
-  // Mermaid's own escape for a quote inside a quoted label.
-  "#quot;": '"',
-};
+import { decodeEntities } from "./entities";
 
-/** Decode the entities Mermaid produces, and nothing else. */
-export function decodeLabel(text: string): string {
-  return (
-    text
-      .replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);|#quot;/g, (m) => ENTITIES[m] ?? m)
-      // Mermaid's own spelling of a character by number, `#34;`.
-      .replace(/#(\d{1,6});/g, (m, n: string) => {
-        const code = Number(n);
-        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
-      })
-  );
-}
+/** Decode the characters a label says by name or number, and nothing else. */
+export const decodeLabel = decodeEntities;
+
+/**
+ * A label with every `\n` it writes as the `<br>` it means: from Mermaid 13 a
+ * line break in any label of any family. Not in a formula, which has `\nabla`.
+ */
+export const withBreaks = (label: string): string =>
+  label.includes("\\n")
+    ? label.replace(/(\$\$[\s\S]+?\$\$)|\\n/g, (_, math?: string) => math ?? "<br>")
+    : label;
 
 /** Split on every spelling of a Mermaid line break. */
 export function labelLines(text: string): string[] {
@@ -65,10 +56,19 @@ export function labelLines(text: string): string[] {
  * "I went home" came out as "Iwenthome". Trimming belongs at the commit
  * boundary, where `useRename` and the inspector's own blur handler do it.
  */
-export function labelToText(label: string): string {
-  return label.split(/<br\s*\/?>/i).join("\n");
+export function labelToText(label: string, markdown = false): string {
+  // A markdown string holds its line breaks as newlines already.
+  if (markdown) return withBreaks(label).replace(/<br\s*\/?>/gi, "\n");
+  return withBreaks(label)
+    .split(/<br\s*\/?>/i)
+    .join("\n");
 }
 
-export function textToLabel(text: string): string {
+/**
+ * Back from a field. A markdown string keeps its newlines as they are — that
+ * is how Mermaid wants its lines there — where a plain label gets `<br>`.
+ */
+export function textToLabel(text: string, markdown = false): string {
+  if (markdown) return text.replace(/\r\n?/g, "\n");
   return text.split(/\r?\n/).join("<br>");
 }

@@ -2,7 +2,10 @@ import type { ElkNode } from "elkjs/lib/elk-api";
 import type ELKType from "elkjs/lib/elk-api";
 import type { AnyNode, DiagramKind, Direction, FlowEdge } from "../model/types";
 import { isGroup } from "../model/types";
+import { labelTextOf, plateSize } from "../labels";
 import { measureNode } from "../measureNode";
+import { currentFace, inFace } from "../textMetrics";
+import { laneLayout } from "./laneLayout";
 import type { PositionMap } from "../model/positions";
 import { betterScore, layoutScore, placedNodes, type Score } from "./choose";
 
@@ -283,6 +286,23 @@ const SPACING: Record<string, string> = {
   "elk.layered.spacing.edgeEdgeBetweenLayers": "20",
 };
 
+/**
+ * Between two ranks set side by side, room for what a class relation says: its
+ * two cardinalities and its name are on one line there, and in seventy units the
+ * name went under the next connection. One above the other they have it already.
+ */
+function rankGap(edges: FlowEdge[], direction: string): Record<string, string> {
+  if (direction !== "RIGHT" && direction !== "LEFT") return {};
+  const needs = edges.map((e) => {
+    const { card1, card2 } = e.data?.cls ?? {};
+    if (!card1 && !card2) return 0;
+    const words = [card1, labelTextOf(e), card2].filter((s): s is string => !!s);
+    return words.reduce((sum, s) => sum + plateSize(s).w + 4, 0);
+  });
+  const gap = Math.min(240, Math.ceil(Math.max(70, ...needs)));
+  return { "elk.layered.spacing.nodeNodeBetweenLayers": String(gap) };
+}
+
 const ELK_DIRECTION: Record<Direction, string> = {
   TD: "DOWN",
   TB: "DOWN",
@@ -347,6 +367,14 @@ export async function autoLayout(
   style: Arrangement = "layered",
   kind: DiagramKind = "flowchart",
 ): Promise<{ positions: PositionMap; arranged: LayoutStyle; routes: Routes }> {
+  // A swimlane's lanes are bands across the page, not boxes round their
+  // steps: the flow is ranked here, and the lanes are laid out from it.
+  if (kind === "swimlane") {
+    const { positions } = await laneLayout(nodes, edges, direction, (n, e, d) =>
+      autoLayout(n, e, d, "layered"),
+    );
+    return { positions, arranged: "layered", routes: {} };
+  }
   if (style === "auto") {
     const { positions, winner, routes } = await chooseLayout(nodes, edges, direction, kind);
     return { positions, arranged: winner, routes };
@@ -383,6 +411,8 @@ export async function autoLayout(
     !edges.some((e) => e.data?.arch) &&
     nodes.some((n) => isGroup(n) && (childrenOf.get(n.id) ?? []).some(isGroup));
   const opts = nested ? NESTED_LAYERED : ELK_OPTIONS[style];
+  const heading = ELK_DIRECTION[statedDirection(edges) ?? direction];
+  const spacing = { ...SPACING, ...rankGap(edges, heading) };
 
   const toElk = (n: AnyNode): ElkNode => {
     if (isGroup(n)) {
@@ -392,7 +422,7 @@ export async function autoLayout(
         children: children.map(toElk),
         layoutOptions: {
           "elk.padding": "[top=40,left=16,bottom=16,right=16]",
-          ...SPACING,
+          ...spacing,
           ...(opts.group?.(children.some(isGroup), order.get(n.id) ?? 0, !!n.parentId) ?? {}),
         },
       };
@@ -418,8 +448,8 @@ export async function autoLayout(
   const graph: ElkNode = {
     id: "root",
     layoutOptions: {
-      "elk.direction": ELK_DIRECTION[statedDirection(edges) ?? direction],
-      ...SPACING,
+      "elk.direction": heading,
+      ...spacing,
       ...opts.root(top.some(isGroup)),
     },
     children: top.map(toElk),
@@ -499,6 +529,8 @@ async function chooseLayout(
   direction: Direction,
   kind: DiagramKind,
 ): Promise<{ positions: PositionMap; winner: LayoutStyle; routes: Routes }> {
+  // Asked for again after each wait, when another diagram may be the one at hand.
+  const face = currentFace();
   let winner: {
     score: Score;
     positions: PositionMap;
@@ -508,7 +540,7 @@ async function chooseLayout(
   for (const style of LAYOUT_STYLES) {
     let laid: { positions: PositionMap; routes: Routes };
     try {
-      laid = await autoLayout(nodes, edges, direction, style, kind);
+      laid = await inFace(face, () => autoLayout(nodes, edges, direction, style, kind));
     } catch (err) {
       console.warn(`auto arrangement skipped ${style}:`, err);
       continue;
@@ -522,7 +554,9 @@ async function chooseLayout(
     // those — they belong to the layout being replaced — and judged with them
     // every line set off for a corner where its node used to be.
     const drawn = withRoutes(edges, laid.routes);
-    const score = layoutScore(placedNodes(nodes, laid.positions), drawn, kind);
+    const score = inFace(face, () =>
+      layoutScore(placedNodes(nodes, laid.positions), drawn, kind),
+    );
     if (!winner || betterScore(score, winner.score)) winner = { score, style, ...laid };
   }
   if (!winner) throw new Error("no arrangement produced a layout");

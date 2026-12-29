@@ -134,11 +134,9 @@ describe("shapes and labels", () => {
       'Pay_service_more["Pay<br/>service & more"]',
     );
     // The ampersand is the interesting half: it must not take the parser with
-    // it. Mermaid reads a label holding markup as HTML, so it comes back
-    // escaped and with its own spelling of the break — and stays that way
-    // rather than gaining an escape on every save.
+    // it, nor gain an escape on every save.
     const graph = await parseDiagram(code);
-    expect(graph.nodes[0].data.label).toBe("Pay<br>service &amp; more");
+    expect(graph.nodes[0].data.label).toBe("Pay<br/>service & more");
   });
 
   it("takes the label off an <object> wrapper", () => {
@@ -1371,4 +1369,17 @@ describe("a curve with no points of its own", () => {
       { x: 360, y: 300 },
     ]);
   });
+});
+
+it("keeps the address a shape opens, unless only draw.io can open it", () => {
+  const linked = (id: string, attrs: string) =>
+    `<UserObject label="${id}" id="${id}" ${attrs}>${box(id, "")}</UserObject>`;
+  const { code } = drawioToMermaid(
+    file(
+      linked("One", 'link="https://one.example" linkTarget="_blank" tooltip="The one"') +
+        linked("Two", 'link="data:page/id,abc"'),
+    ),
+  );
+  expect(code).toContain('click One href "https://one.example" "The one" _blank\n');
+  expect(code.match(/click/g)).toHaveLength(1);
 });

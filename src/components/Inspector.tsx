@@ -1,3 +1,9 @@
+import { iconFormOf, iconLook, isIconNode } from "../render/iconNode";
+import { stepOf } from "../present/steps";
+import { FamilyFields } from "./families/registry";
+import { FAMILY_FORM, FAMILY_META } from "./families/catalogue";
+import { isFamily } from "../model/families";
+import { flowLike } from "../model/types";
 import {
   alignableSelection,
   canGroup,
@@ -5,19 +11,44 @@ import {
   hasCustomSize,
   sizableSelection,
   minSize,
+  formFamily,
   useGraphStore,
+  type FormFamily,
   type AlignEdge,
 } from "../store";
 import { fitToContent } from "../contentSize";
 import { useT, type MessageKey } from "../i18n";
 import { ImportIcon } from "./ImportIcon";
-import { IconField } from "./IconPicker";
+import { IconField } from "./IconField";
 import type { RouteStyle } from "../model/edgeStyle";
-import type { NodeLook } from "../model/nodeStyle";
+import { fontName } from "../model/fonts";
+import { styleProps, type NodeLook } from "../model/nodeStyle";
+import {
+  freeLinkId,
+  linkPaint,
+  linkWeight,
+  withLinkFlow,
+  withLinkStep,
+  withLinkStyle,
+  type LinkFlow,
+} from "../model/linkStyle";
+import { edgeColors } from "../theme";
 import { useIconPrefs } from "../iconPrefs";
 import { labelToText, textToLabel } from "../model/label";
+import { FormattedLabelField } from "./FormattedLabelField";
+import { placedByHand } from "../model/diagram";
+import { isLocked } from "../model/order";
+import { InsertIcon, LabelProblems } from "./LabelTools";
+import { useInsertIcon } from "./useInsertIcon";
+import { COLOUR_PRESETS, SWATCHES } from "./swatches";
+import { DiagramFont } from "./DiagramFont";
+import { FontField } from "./FontField";
+import { TitleFields, TitleText } from "./TitleFields";
+import { MindmapFields } from "./mindmap/MindmapFields";
+import { TimelineFields } from "./timeline/TimelineFields";
+import { KanbanFields } from "./kanban/KanbanFields";
 import { readableOn } from "../model/importShared";
-import { useId, type ReactNode } from "react";
+import { lazy, Suspense, useId, type ReactNode } from "react";
 import {
   C4_SHAPES,
   CLASS_MARKERS,
@@ -33,7 +64,7 @@ import {
   SEQ_OPS,
   SEQ_OP_LABELS,
   SHAPES,
-  SHAPE_LABELS,
+  MORE_SHAPES,
   type AnyNode,
   type ArchDir,
   type ArrowType,
@@ -43,6 +74,7 @@ import {
   type EntityAttr,
   type ErCard,
   type FlowEdge,
+  type FlowEdgeData,
   type ReqRelation,
   type SeqOp,
   type Shape,
@@ -105,27 +137,6 @@ function styleValue(styles: string[] | undefined, key: string, fallback: string)
   return v && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
 }
 
-/**
- * Fill and border together, a click each: draw.io's own palette, which the
- * diagrams imported from it already speak, and one dark pair for the dark
- * theme. The text colour is whichever reads on the fill.
- */
-const COLOUR_PRESETS: Array<{ fill: string; stroke: string }> = [
-  { fill: "#dae8fc", stroke: "#6c8ebf" },
-  { fill: "#d5e8d4", stroke: "#82b366" },
-  { fill: "#ffe6cc", stroke: "#d79b00" },
-  { fill: "#fff2cc", stroke: "#d6b656" },
-  { fill: "#f8cecc", stroke: "#b85450" },
-  { fill: "#e1d5e7", stroke: "#9673a6" },
-  { fill: "#f5f5f5", stroke: "#666666" },
-  { fill: "#2d3748", stroke: "#718096" },
-];
-
-/** Offered inside each picker as well, where the browser shows suggestions. */
-const SWATCHES = [
-  ...new Set([...COLOUR_PRESETS.flatMap((p) => [p.fill, p.stroke]), "#ffffff", "#000000"]),
-];
-
 /** A node mermaid's `style <id> …` statement reaches. */
 type Styled = AnyNode & { data: { styles?: string[] } };
 
@@ -143,7 +154,7 @@ function isStyled(n: AnyNode, kind: DiagramKind): n is Styled {
     n.type === "requirement" ||
     // A flowchart subgraph takes a `style` statement as a node does; the
     // other families' containers have none to write.
-    (n.type === "group" && kind === "flowchart")
+    (n.type === "group" && flowLike(kind))
   );
 }
 
@@ -210,6 +221,10 @@ function StyleRow({
   const lettered = nodes.filter((n) => n.type !== "group");
   const sizes = lettered.map((n) => labelSize(n.data.styles));
   const size = sizes.every((v) => v === sizes[0]) ? sizes[0] : undefined;
+  const faces = lettered.map((n) => {
+    const stack = styleProps(n.data.styles ?? []).fontFamily;
+    return stack && fontName(stack);
+  });
 
   return (
     <>
@@ -284,6 +299,61 @@ function StyleRow({
           </button>
         )}
       </div>
+      {sized && lettered.length > 0 && (
+        <FontField
+          value={faces[0]}
+          mixed={faces.some((f) => f !== faces[0])}
+          plain={t("insp.fontDiagram")}
+          // Mermaid takes the spaces out of an entity's or a requirement's: a
+          // name on the list is known without them, and another would be lost.
+          others={!lettered.some((n) => n.type === "entity" || n.type === "requirement")}
+          onChange={(name) =>
+            updateNodesData(
+              lettered.map((n) => [
+                n.id,
+                {
+                  styles: name
+                    ? withStyle(n.data.styles, "font-family", name)
+                    : withoutStyles(n.data.styles, ["font-family"]),
+                },
+              ]),
+            )
+          }
+        />
+      )}
+    </>
+  );
+}
+
+/** A group's title: one line, and in a flowchart it can hold icons. */
+function TitleField({
+  label,
+  icons,
+  onChange,
+}: {
+  label: string;
+  icons: boolean;
+  onChange: (label: string) => void;
+}) {
+  const t = useT();
+  const icon = useInsertIcon(label, onChange);
+  return (
+    <>
+      <label>
+        {t("insp.label")}
+        <input
+          id="inspector-label"
+          value={label}
+          onSelect={icon.onSelect}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </label>
+      {icons && (
+        <>
+          <LabelProblems label={label} onFix={onChange} />
+          <InsertIcon onPick={icon.insert} />
+        </>
+      )}
     </>
   );
 }
@@ -297,43 +367,59 @@ function NodeFields({ node }: { node: AnyNode }) {
     case "shape":
       return (
         <>
-          <label>
-            {t("insp.label")}
-            {/* A textarea rather than a field: a flowchart label may be more
-                than one line, `<br>` is how mermaid holds the second, and
-                markup standing where a line break belongs is not something
-                to type into a form. Enter makes a line here — there is
-                nothing for it to submit — where the editor on the canvas
-                needs Shift+Enter, Enter there being how a rename ends. */}
-            <textarea
-              id="inspector-label"
-              className="label-field"
-              rows={labelToText(node.data.label).split("\n").length}
-              value={labelToText(node.data.label)}
-              onChange={(e) => updateNodeData(node.id, { label: textToLabel(e.target.value) })}
-              // The field is controlled and re-renders from the store on every
-              // keystroke, so the per-line trim `textToLabel` used to do would
-              // take a space between two words before the next character was
-              // typed. Trimming waits for the blur instead.
-              onBlur={(e) => {
-                const next = textToLabel(e.target.value.trim());
-                if (next !== node.data.label) updateNodeData(node.id, { label: next });
-              }}
+          {/* A textarea rather than a field: a flowchart label may be more
+              than one line, and markup standing where a line break belongs
+              is not something to type into a form. Enter makes a line here
+              — there is nothing for it to submit — where the editor on the
+              canvas needs Shift+Enter, Enter there being how a rename ends.
+              A picture's caption is written in `@{ label: … }`, which takes
+              no markdown string, so it is a plain field. */}
+          {node.data.img || node.data.icon ? (
+            <label>
+              {t("insp.label")}
+              <textarea
+                id="inspector-label"
+                className="label-field"
+                rows={labelToText(node.data.label).split("\n").length}
+                value={labelToText(node.data.label)}
+                onChange={(e) =>
+                  updateNodeData(node.id, { label: textToLabel(e.target.value) })
+                }
+                onBlur={(e) => {
+                  const next = textToLabel(e.target.value.trim());
+                  if (next !== node.data.label) updateNodeData(node.id, { label: next });
+                }}
+              />
+            </label>
+          ) : (
+            <FormattedLabelField
+              label={node.data.label}
+              markdown={Boolean(node.data.markdown)}
+              multiline
+              onChange={(patch) => updateNodeData(node.id, patch)}
             />
-          </label>
-          <label>
-            {t("insp.shape")}
-            <select
-              value={node.data.shape}
-              onChange={(e) => updateNodeData(node.id, { shape: e.target.value as Shape })}
-            >
-              {SHAPES.map((s) => (
-                <option key={s} value={s}>
-                  {SHAPE_LABELS[s]}
-                </option>
-              ))}
-            </select>
-          </label>
+          )}
+          {/* An icon stands on a plate, or on nothing: it has no other shape. */}
+          {!isIconNode(node.data) && (
+            <label>
+              {t("insp.shape")}
+              <select
+                value={node.data.shape}
+                onChange={(e) => updateNodeData(node.id, { shape: e.target.value as Shape })}
+              >
+                {/* An agent flow takes few of them, and Mermaid draws a box for
+                  the rest: only the one the node already has. */}
+                {[
+                  ...SHAPES,
+                  ...MORE_SHAPES.filter((s) => kind !== "agentflow" || s === node.data.shape),
+                ].map((s) => (
+                  <option key={s} value={s}>
+                    {t(`shape.${s}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <StyleRow nodes={[node]} />
           <label>
             CSS classes (classDef names, space-separated)
@@ -346,7 +432,7 @@ function NodeFields({ node }: { node: AnyNode }) {
               }
             />
           </label>
-          <NodeImage node={node} />
+          {isIconNode(node.data) ? <NodeIcon node={node} /> : <NodeImage node={node} />}
           <NodeSize node={node} />
         </>
       );
@@ -360,6 +446,10 @@ function NodeFields({ node }: { node: AnyNode }) {
               onChange={(e) => updateNodeData(node.id, { label: e.target.value })}
             />
           </label>
+          <LabelProblems
+            label={node.data.label}
+            onFix={(label) => updateNodeData(node.id, { label })}
+          />
           <StyleRow nodes={[node]} />
           <NodeSize node={node} />
         </>
@@ -595,6 +685,52 @@ function NodeFields({ node }: { node: AnyNode }) {
           <NodeSize node={node} />
         </>
       );
+    case "mindmap":
+      return <MindmapFields node={node} />;
+    case "tlperiod":
+    case "tlsection":
+    case "tltitle":
+      return <TimelineFields node={node} />;
+    case "iknode":
+      return (
+        <Suspense fallback={null}>
+          <IkNodeFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "emframe":
+      return (
+        <Suspense fallback={null}>
+          <EmFrameFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "ucactor":
+    case "uccase":
+      return (
+        <Suspense fallback={null}>
+          <UsecaseNodeFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "gtcommit":
+      return (
+        <Suspense fallback={null}>
+          <GitCommitFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "gtbranch":
+      return (
+        <Suspense fallback={null}>
+          <GitBranchFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "sknode":
+      return (
+        <Suspense fallback={null}>
+          <SankeyNodeFieldsLazy node={node} />
+        </Suspense>
+      );
+    case "kbcard":
+    case "kbcolumn":
+      return <KanbanFields node={node} />;
     case "requirement": {
       const d = node.data;
       const element = d.reqType === "element";
@@ -709,14 +845,14 @@ function NodeFields({ node }: { node: AnyNode }) {
     case "group":
       return (
         <>
-          <label>
-            {t("insp.label")}
-            <input
-              id="inspector-label"
-              value={String(node.data.label)}
-              onChange={(e) => updateNodeData(node.id, { label: e.target.value })}
-            />
-          </label>
+          <TitleField
+            // The caret of one group is not the caret of the next.
+            key={node.id}
+            label={String(node.data.label)}
+            // Only where Mermaid reads a title's icons.
+            icons={flowLike(kind)}
+            onChange={(label) => updateNodeData(node.id, { label })}
+          />
           {/* A container may carry an icon exactly as a service does — it is
               in mermaid's syntax already — and the field was simply missing
               here, so the only way to set one was to type it in the source. */}
@@ -878,6 +1014,85 @@ function NodeImage({ node }: { node: AnyNode & { type: "shape" } }) {
   );
 }
 
+/** The icon a flowchart node is, by the name it has in a set: `icon: "logos:aws"`. */
+function NodeIcon({ node }: { node: AnyNode & { type: "shape" } }) {
+  const t = useT();
+  const updateNodeData = useGraphStore((s) => s.updateNodeData);
+  const { icon, imgPos } = node.data;
+  const form = iconFormOf(node.data);
+  // Without one the node is a box again, and nothing is left of what it was.
+  const setIcon = (name: string) =>
+    updateNodeData(
+      node.id,
+      name
+        ? { icon: name }
+        : {
+            icon: undefined,
+            iconForm: undefined,
+            imgPos: undefined,
+            imgWidth: undefined,
+            imgHeight: undefined,
+          },
+    );
+  return (
+    <>
+      <label>
+        {t("insp.icon")}
+        <input
+          key={`si-${node.id}-${icon ?? ""}`}
+          defaultValue={icon}
+          onBlur={(e) => {
+            const name = e.target.value.trim();
+            if (name !== icon) setIcon(name);
+          }}
+        />
+      </label>
+      <div className="size-row">
+        <IconField value={icon} onChange={setIcon} />
+        <label>
+          {t("insp.imagePos")}
+          <select
+            value={imgPos ?? "b"}
+            onChange={(e) => updateNodeData(node.id, { imgPos: e.target.value as "t" | "b" })}
+          >
+            <option value="b">{t("insp.imagePosBelow")}</option>
+            <option value="t">{t("insp.imagePosAbove")}</option>
+          </select>
+        </label>
+        <label>
+          {t("insp.imageSize")}
+          <input
+            type="number"
+            min={8}
+            max={400}
+            value={iconLook(node.data).icon}
+            onChange={(e) => {
+              const size = Number(e.target.value);
+              if (!Number.isFinite(size) || size <= 0) return;
+              updateNodeData(node.id, { imgWidth: size, imgHeight: size });
+            }}
+          />
+        </label>
+      </div>
+      <label>
+        {t("insp.look")}
+        <select
+          value={form ? "boxed" : "icon"}
+          onChange={(e) =>
+            updateNodeData(node.id, {
+              iconForm: e.target.value === "icon" ? undefined : "square",
+            })
+          }
+        >
+          <option value="boxed">{t("insp.lookBoxed")}</option>
+          <option value="icon">{t("insp.lookIcon")}</option>
+        </select>
+      </label>
+      <p className="field-hint">{t("insp.imageHint")}</p>
+    </>
+  );
+}
+
 /**
  * Width and height in numbers, for the nodes that can take one.
  *
@@ -885,6 +1100,24 @@ function NodeImage({ node }: { node: AnyNode & { type: "shape" } }) {
  * same functionality without one. Typing a size is also the only way to make
  * two boxes exactly equal, which dragging never quite manages.
  */
+/** Whether the node is held where it is, for the families where a node is put by hand. */
+function NodeLock({ node }: { node: AnyNode }) {
+  const t = useT();
+  const kind = useGraphStore((s) => s.kind);
+  const lockSelection = useGraphStore((s) => s.lockSelection);
+  if (!placedByHand(kind)) return null;
+  return (
+    <label className="check">
+      <input
+        type="checkbox"
+        checked={isLocked(node)}
+        onChange={(e) => lockSelection(e.target.checked)}
+      />
+      {t("insp.locked")}
+    </label>
+  );
+}
+
 function NodeSize({ node }: { node: AnyNode }) {
   const t = useT();
   const resizeNode = useGraphStore((s) => s.resizeNode);
@@ -934,9 +1167,113 @@ function NodeSize({ node }: { node: AnyNode }) {
   );
 }
 
+/**
+ * What a flowchart's `linkStyle` and `e1@{ animation: … }` say, as controls:
+ * the link's colour, its label's, its width, and whether it moves. Each shows
+ * what is drawn, wherever that was said, and changes only this link.
+ */
+function LinkStyleRow({ edge, data }: { edge: FlowEdge; data: FlowEdgeData }) {
+  const t = useT();
+  const updateEdgeData = useGraphStore((s) => s.updateEdgeData);
+  const classDefs = useGraphStore((s) => s.classDefs);
+  const swatches = useId();
+  const paint = linkPaint(data, classDefs);
+  const set = (key: string, value: string | null) =>
+    updateEdgeData(edge.id, { link: withLinkStyle(data.link, key, value) }, { burst: key });
+  const picker = (key: string, label: string, value: string | undefined, fallback: string) => (
+    <label>
+      {label}
+      <input
+        type="color"
+        list={swatches}
+        value={value && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback}
+        onChange={(e) => set(key, e.target.value)}
+      />
+    </label>
+  );
+  const pal = edgeColors();
+
+  return (
+    <>
+      <datalist id={swatches}>
+        {SWATCHES.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <div className="color-row">
+        {picker("stroke", t("insp.lineColour"), paint.stroke, pal.stroke)}
+        {picker("color", t("insp.text"), paint.color, pal.labelFill)}
+        <label className="type-size">
+          {t("insp.lineWidth")}
+          <input
+            type="number"
+            min={0.5}
+            max={20}
+            step={0.5}
+            value={paint.width ?? linkWeight(data)}
+            onChange={(e) => {
+              const px = Number(e.target.value);
+              if (!e.target.value || !(px > 0)) return;
+              // The width it has anyway is nothing to write down.
+              const own = withLinkStyle(data.link, "stroke-width", null);
+              const plain = linkPaint({ ...data, link: own }, classDefs).width;
+              set("stroke-width", px === (plain ?? linkWeight(data)) ? null : `${px}px`);
+            }}
+          />
+        </label>
+        {(data.link?.styles?.length ?? 0) > 0 && (
+          <button
+            className="mini"
+            onClick={() =>
+              updateEdgeData(edge.id, { link: { ...data.link, styles: undefined } })
+            }
+          >
+            {t("insp.reset")}
+          </button>
+        )}
+      </div>
+      <label>
+        {t("insp.animation")}
+        <select
+          value={paint.flow ?? "none"}
+          onChange={(e) => {
+            const flow = e.target.value === "none" ? undefined : (e.target.value as LinkFlow);
+            const { nodes, edges } = useGraphStore.getState();
+            updateEdgeData(edge.id, {
+              link: withLinkFlow(data.link, flow, freeLinkId(nodes, edges)),
+            });
+          }}
+        >
+          <option value="none">{t("insp.animationNone")}</option>
+          <option value="slow">{t("insp.animationSlow")}</option>
+          <option value="fast">{t("insp.animationFast")}</option>
+        </select>
+      </label>
+      <label>
+        {t("insp.step")}
+        <input
+          type="number"
+          min={1}
+          step={1}
+          value={stepOf(edge) ?? ""}
+          onChange={(e) => {
+            const step = Number(e.target.value);
+            if (e.target.value && !(Number.isInteger(step) && step > 0)) return;
+            const { nodes, edges } = useGraphStore.getState();
+            const link = withLinkStep(data.link, step || undefined, freeLinkId(nodes, edges));
+            updateEdgeData(edge.id, { link }, { burst: "step" });
+          }}
+        />
+      </label>
+      <p className="field-hint">{t("insp.stepHint")}</p>
+    </>
+  );
+}
+
 function EdgeFields({ edge }: { edge: FlowEdge }) {
   const t = useT();
   const updateEdgeData = useGraphStore((s) => s.updateEdgeData);
+  const kind = useGraphStore((s) => s.kind);
   const setEdgeStyle = useGraphStore((s) => s.setEdgeStyle);
   const moveMessage = useGraphStore((s) => s.moveMessage);
   const d = edge.data;
@@ -963,6 +1300,13 @@ function EdgeFields({ edge }: { edge: FlowEdge }) {
             ))}
           </select>
         </label>
+      ) : flowLike(kind) ? (
+        <FormattedLabelField
+          label={d.label}
+          markdown={Boolean(d.markdown)}
+          multiline={false}
+          onChange={(patch) => updateEdgeData(edge.id, patch)}
+        />
       ) : (
         <label>
           {t("insp.label")}
@@ -972,6 +1316,13 @@ function EdgeFields({ edge }: { edge: FlowEdge }) {
             onChange={(e) => updateEdgeData(edge.id, { label: e.target.value })}
           />
         </label>
+      )}
+      {!d.req && !flowLike(kind) && (
+        <LabelProblems
+          label={d.label ?? ""}
+          math={kind === "sequence"}
+          onFix={(label) => updateEdgeData(edge.id, { label })}
+        />
       )}
       {d.seq && (
         <>
@@ -1013,8 +1364,11 @@ function EdgeFields({ edge }: { edge: FlowEdge }) {
               <option value="normal">{t("insp.lineSolid")}</option>
               <option value="dotted">{t("insp.lineDotted")}</option>
               <option value="thick">{t("insp.lineThick")}</option>
+              <option value="invisible">{t("insp.lineInvisible")}</option>
             </select>
           </label>
+          {/* Nothing to colour on a line that is not drawn. */}
+          {flowLike(kind) && d.stroke !== "invisible" && <LinkStyleRow edge={edge} data={d} />}
           <label>
             {t("insp.routing")}
             <select
@@ -1272,14 +1626,152 @@ function EdgeFields({ edge }: { edge: FlowEdge }) {
   );
 }
 
+// A gantt chart's task list, a pie chart's slices, a quadrant chart's plot,
+// an XY chart's table, a sankey diagram's flows, a radar chart's radar, a
+// user journey's tasks, a git graph's steps, a packet's fields, a block
+// diagram's grid, a treemap's outline:
+// each loaded when the first chart of its kind is opened.
+const FORM_EDITORS: Record<FormFamily, React.LazyExoticComponent<() => React.JSX.Element>> = {
+  gantt: lazy(() => import("./gantt/GanttEditor").then((m) => ({ default: m.GanttEditor }))),
+  pie: lazy(() => import("./pie/PieEditor").then((m) => ({ default: m.PieEditor }))),
+  quadrantChart: lazy(() =>
+    import("./quadrant/QuadrantEditor").then((m) => ({ default: m.QuadrantEditor })),
+  ),
+  xychart: lazy(() => import("./xychart/XyEditor").then((m) => ({ default: m.XyEditor }))),
+  sankey: lazy(() =>
+    import("./sankey/SankeyEditor").then((m) => ({ default: m.SankeyEditor })),
+  ),
+  radar: lazy(() => import("./radar/RadarEditor").then((m) => ({ default: m.RadarEditor }))),
+  journey: lazy(() =>
+    import("./journey/JourneyEditor").then((m) => ({ default: m.JourneyEditor })),
+  ),
+  gitGraph: lazy(() => import("./gitgraph/GitEditor").then((m) => ({ default: m.GitEditor }))),
+  packet: lazy(() =>
+    import("./packet/PacketEditor").then((m) => ({ default: m.PacketEditor })),
+  ),
+  block: lazy(() => import("./block/BlockEditor").then((m) => ({ default: m.BlockEditor }))),
+  treemap: lazy(() =>
+    import("./treemap/TreemapEditor").then((m) => ({ default: m.TreemapEditor })),
+  ),
+};
+
+// A sankey diagram's node and flow fields, loaded with its canvas views.
+const LinkFieldsLazy = lazy(() =>
+  import("./LinkFields").then((m) => ({ default: m.LinkFields })),
+);
+const SankeyNodeFieldsLazy = lazy(() =>
+  import("./sankey/SankeyFields").then((m) => ({ default: m.SankeyNodeFields })),
+);
+const SankeyFlowFieldsLazy = lazy(() =>
+  import("./sankey/SankeyFields").then((m) => ({ default: m.SankeyFlowFields })),
+);
+
+// A fishbone's node fields, and with nothing picked its effect.
+const IkNodeFieldsLazy = lazy(() =>
+  import("./ishikawa/IkFields").then((m) => ({ default: m.IkNodeFields })),
+);
+const IkMetaLazy = lazy(() =>
+  import("./ishikawa/IkFields").then((m) => ({ default: m.IkMeta })),
+);
+
+// An event model's frame and relation fields, and with nothing picked its key.
+const EmFrameFieldsLazy = lazy(() =>
+  import("./eventmodeling/EmFields").then((m) => ({ default: m.EmFrameFields })),
+);
+const EmRelationFieldsLazy = lazy(() =>
+  import("./eventmodeling/EmFields").then((m) => ({ default: m.EmRelationFields })),
+);
+const EmMetaLazy = lazy(() =>
+  import("./eventmodeling/EmFields").then((m) => ({ default: m.EmMeta })),
+);
+
+// A use case diagram's actor, use case and relationship fields.
+const UsecaseNodeFieldsLazy = lazy(() =>
+  import("./usecase/UsecaseFields").then((m) => ({ default: m.UsecaseNodeFields })),
+);
+const UsecaseLinkFieldsLazy = lazy(() =>
+  import("./usecase/UsecaseFields").then((m) => ({ default: m.UsecaseLinkFields })),
+);
+
+// A block diagram's block, group and link fields, loaded when one is picked.
+const BlockNodeFieldsLazy = lazy(() =>
+  import("./block/BlockFields").then((m) => ({ default: m.BlockNodeFields })),
+);
+const BlockLinkFieldsLazy = lazy(() =>
+  import("./block/BlockFields").then((m) => ({ default: m.BlockLinkFields })),
+);
+
+// A git graph's commit and branch fields, loaded with its canvas views.
+const GitCommitFieldsLazy = lazy(() =>
+  import("./gitgraph/GitFields").then((m) => ({ default: m.GitCommitFields })),
+);
+const GitBranchFieldsLazy = lazy(() =>
+  import("./gitgraph/GitFields").then((m) => ({ default: m.GitBranchFields })),
+);
+
+/** What a node is called in the panel's title: its name where its id is only a place. */
+function nodeName(node: AnyNode): string {
+  if (
+    node.type === "sknode" ||
+    node.type === "gtbranch" ||
+    node.type === "ucactor" ||
+    node.type === "uccase" ||
+    node.type === "iknode" ||
+    node.type === "emframe"
+  ) {
+    return String(node.data.label);
+  }
+  if (node.type === "gtcommit") return node.data.label || node.data.kind;
+  return node.id;
+}
+
+/** The families with a panel of their own for nothing picked, not `DiagramMeta`. */
+const OWN_PANEL = /^(ishikawa|eventmodeling|sankey|gitgraph|block)$/;
+
 export function Inspector() {
+  const fontApart = useGraphStore(
+    (s) =>
+      !s.unsupported &&
+      !s.titleSelected &&
+      (OWN_PANEL.test(s.kind) || !!FAMILY_META[s.kind] || !!FAMILY_FORM[s.kind]) &&
+      !s.nodes.some((n) => n.selected) &&
+      !s.edges.some((e) => e.selected),
+  );
+  return (
+    <>
+      <Panel />
+      {fontApart && (
+        <section className="inspector inspector-font">
+          <DiagramFont />
+        </section>
+      )}
+    </>
+  );
+}
+
+function Panel() {
   const t = useT();
   const nodes = useGraphStore((s) => s.nodes);
   const edges = useGraphStore((s) => s.edges);
+  const unsupported = useGraphStore((s) => s.unsupported);
+  const kind = useGraphStore((s) => s.kind);
+  const titleSelected = useGraphStore((s) => s.titleSelected);
 
   const node = nodes.find((n) => n.selected);
   const edge = edges.find((e) => e.selected);
   const selectedCount = nodes.filter((n) => n.selected).length;
+
+  // A gantt, pie or quadrant chart has no canvas of its own to select from;
+  // it is edited here, beside Mermaid's drawing of it.
+  const form = formFamily(unsupported);
+  if (form) {
+    const Editor = FORM_EDITORS[form];
+    return (
+      <Suspense fallback={null}>
+        <Editor />
+      </Suspense>
+    );
+  }
 
   // With several nodes selected the panel used to show the fields of
   // whichever happened to be first, which is misleading — editing them
@@ -1296,15 +1788,109 @@ export function Inspector() {
     );
   }
 
+  if (titleSelected && !node && !edge) {
+    return (
+      <section className="inspector">
+        <div className="panel-title">{t("insp.title")}</div>
+        <TitleFields />
+      </section>
+    );
+  }
+
+  // The families in model/families.ts: their own fields, by what is picked.
+  if ((node || edge) && isFamily(kind)) {
+    return (
+      <section className="inspector">
+        <div className="panel-title">
+          {node
+            ? t("insp.nodeTitle", { id: String(node.data.label ?? node.id) })
+            : t("insp.edgeTitle", { source: edge!.source, target: edge!.target })}
+        </div>
+        <FamilyFields node={node ?? undefined} edge={node ? undefined : (edge ?? undefined)} />
+      </section>
+    );
+  }
   if (node) {
     return (
       <section className="inspector">
         <div className="panel-title">
           {node.type === "group"
             ? t("insp.groupTitle", { id: node.id })
-            : t("insp.nodeTitle", { id: node.id })}
+            : t("insp.nodeTitle", { id: nodeName(node) })}
         </div>
-        <NodeFields node={node} />
+        {kind === "block" ? (
+          <Suspense fallback={null}>
+            <BlockNodeFieldsLazy node={node} />
+          </Suspense>
+        ) : (
+          <>
+            <NodeFields node={node} />
+            <NodeLock node={node} />
+            {/^(shape|state|class)$/.test(node.type ?? "") && (
+              <Suspense fallback={null}>
+                <LinkFieldsLazy node={node} />
+              </Suspense>
+            )}
+          </>
+        )}
+      </section>
+    );
+  }
+  if (edge && kind === "usecase") {
+    const name = (id: string) =>
+      nodeName(nodes.find((n) => n.id === id) ?? ({ id } as AnyNode));
+    return (
+      <section className="inspector">
+        <div className="panel-title">
+          {t("insp.edgeTitle", { source: name(edge.source), target: name(edge.target) })}
+        </div>
+        <Suspense fallback={null}>
+          <UsecaseLinkFieldsLazy edge={edge} />
+        </Suspense>
+      </section>
+    );
+  }
+  if (edge && kind === "block") {
+    const name = (id: string) => nodes.find((n) => n.id === id)?.data.label ?? id;
+    return (
+      <section className="inspector">
+        <div className="panel-title">
+          {t("insp.edgeTitle", {
+            source: String(name(edge.source)),
+            target: String(name(edge.target)),
+          })}
+        </div>
+        <Suspense fallback={null}>
+          <BlockLinkFieldsLazy edge={edge} />
+        </Suspense>
+      </section>
+    );
+  }
+  if (edge && kind === "eventmodeling") {
+    const name = (id: string) =>
+      nodeName(nodes.find((n) => n.id === id) ?? ({ id } as AnyNode));
+    return (
+      <section className="inspector">
+        <div className="panel-title">
+          {t("insp.edgeTitle", { source: name(edge.source), target: name(edge.target) })}
+        </div>
+        <Suspense fallback={null}>
+          <EmRelationFieldsLazy edge={edge} />
+        </Suspense>
+      </section>
+    );
+  }
+  if (edge && kind === "sankey") {
+    const name = (id: string) =>
+      nodeName(nodes.find((n) => n.id === id) ?? ({ id } as AnyNode));
+    return (
+      <section className="inspector">
+        <div className="panel-title">
+          {t("insp.edgeTitle", { source: name(edge.source), target: name(edge.target) })}
+        </div>
+        <Suspense fallback={null}>
+          <SankeyFlowFieldsLazy edge={edge} />
+        </Suspense>
       </section>
     );
   }
@@ -1316,6 +1902,47 @@ export function Inspector() {
         </div>
         <EdgeFields edge={edge} />
       </section>
+    );
+  }
+  // A sankey diagram with nothing picked: its flows as a table, which is
+  // the quickest way to type many — the editor it had before its canvas.
+  // A git graph the same: its steps as a list, problems named; a block
+  // diagram its grid.
+  // A fishbone takes no acc lines; its subject is its effect.
+  if (kind === "ishikawa") {
+    return (
+      <Suspense fallback={null}>
+        <IkMetaLazy />
+      </Suspense>
+    );
+  }
+  // Nor does an event model: Mermaid refuses them there.
+  if (kind === "eventmodeling") {
+    return (
+      <Suspense fallback={null}>
+        <EmMetaLazy />
+      </Suspense>
+    );
+  }
+  // A family on the canvas with a panel of its own for nothing picked: that.
+  const Meta = FAMILY_META[kind];
+  if (Meta) return <Meta />;
+  // A family on the canvas that has a form of its own: that form.
+  const ownForm = FAMILY_FORM[kind];
+  if (ownForm) {
+    const Editor = FORM_EDITORS[ownForm as FormFamily];
+    return (
+      <Suspense fallback={null}>
+        <Editor />
+      </Suspense>
+    );
+  }
+  if (kind === "sankey" || kind === "gitgraph" || kind === "block") {
+    const Editor = FORM_EDITORS[kind === "gitgraph" ? "gitGraph" : kind];
+    return (
+      <Suspense fallback={null}>
+        <Editor />
+      </Suspense>
     );
   }
   return <DiagramMeta />;
@@ -1333,16 +1960,23 @@ function DiagramMeta() {
   return (
     <section className="inspector">
       <div className="panel-title">{t("insp.diagramTitle")}</div>
-      {kind === "c4" && (
+      {kind === "c4" || kind === "timeline" ? (
         <label>
           {t("insp.title")}
           <input
+            id="inspector-title"
             defaultValue={title}
             key={`t-${title}`}
             onBlur={(e) => setDiagramMeta({ title: e.target.value.trim() })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
           />
         </label>
+      ) : (
+        <TitleText />
       )}
+      <DiagramFont />
       <label>
         {t("inspector.accTitle")}
         <input

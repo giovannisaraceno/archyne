@@ -15,9 +15,11 @@
  * `scripts/build-box-model.mjs` regenerates the values below from the
  * stylesheet, and CI runs it with `--check`. Edit the CSS, not this file.
  */
+import { fontStack } from "../model/fonts";
+import { TITLE_SIZE, type TitleStyle } from "../model/titleStyle";
 import { LABEL_SIZE } from "../model/types";
 import { BOX_MODEL } from "./boxModel.generated";
-import type { FontSpec } from "../textMetrics";
+import { currentFace, type FontSpec } from "../textMetrics";
 
 /** The stroke a bordered node is drawn with, as the stylesheet sets it. */
 export const BORDER_WIDTH = BOX_MODEL.borderWidth;
@@ -118,6 +120,22 @@ export const TABLE_ROWS = {
   gap: BOX_MODEL.tableRow.gap,
 };
 
+/** Where an ER attribute's comment wraps: a sentence is not a reason for a wide box. */
+export const COMMENT_MAX = 200;
+
+/** How far over the drawing its title stands. */
+export const HEADING_GAP = 16;
+
+/** The letters a diagram's title is drawn in, unless its file says otherwise. */
+export function headingFont(style: TitleStyle = {}): FontSpec {
+  return {
+    family: fontStack(style.font) ?? FONT_FAMILY,
+    size: style.size ?? TITLE_SIZE.default,
+    weight: style.bold === false ? 400 : 600,
+    ...(style.italic ? { style: "italic" } : {}),
+  };
+}
+
 /** `.table-row .dim`: the column an ER attribute's type sits in. */
 export const ER_TYPE_MIN = BOX_MODEL.erTypeColumn.minWidth;
 // The two that are props rather than declarations, so no reading of the
@@ -139,6 +157,8 @@ export const FONTS = {
   tableTitle: face(BOX_MODEL.tableNode.fontSize, BOX_MODEL.tableTitle.fontWeight),
   /** `.table-row .keys`. */
   keys: face(BOX_MODEL.tableRowKeys.fontSize),
+  /** `.table-row .comment`. */
+  comment: { ...face(BOX_MODEL.tableRowComment.fontSize), style: "italic" as const },
   /** `.table-row.mono`, in the code face. */
   mono: { family: BOX_MODEL.tableRowMono.fontFamily, size: BOX_MODEL.tableRowMono.fontSize },
   /** `.class-annotation`. */
@@ -159,6 +179,12 @@ export const FONTS = {
   label: face(LABEL_SIZE),
 } satisfies Record<string, FontSpec>;
 
+/** A class's members: `FONTS.mono`, or the font the diagram or the class names. */
+export const memberFont = (): FontSpec => ({
+  ...FONTS.mono,
+  family: currentFace() ?? FONTS.mono.family,
+});
+
 /**
  * The two palettes, as literal colours.
  *
@@ -173,6 +199,18 @@ export type PaletteName = keyof typeof PALETTE;
 
 /** A C4 element paints itself, in the same navy under either theme. */
 export const C4_COLOURS = BOX_MODEL.c4;
+
+/** The see-through fills: a table's title band, a container's ground. */
+export const TINTS = BOX_MODEL.tints;
+
+/** A sequence diagram's note, paper-coloured under either theme. */
+export const SEQ_NOTE = BOX_MODEL.seqNote;
+
+/** `--r` and `--r-lg`, the corners every box is drawn with. */
+export const BOX_RADIUS = BOX_MODEL.radius;
+
+/** The icon in a container's header, and the space before its name. */
+export const GROUP_ICON = { size: 15, gap: 6 };
 
 /** `.service-label` will not grow past this, whatever the node does. */
 export const SERVICE_LABEL_MAX = BOX_MODEL.serviceLabel.maxWidth;

@@ -4,7 +4,7 @@
   // already checks these files as part of the application.
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
@@ -22,6 +22,8 @@
   "include": [
     "../../src/render/index.ts",
     "../../src/render/mermaid.ts",
+    "../../src/render/element.ts",
+    "../../src/render/azure.ts",
     "../../src/*.d.ts",
     "types/*.d.ts"
   ]

@@ -5,7 +5,7 @@ is organised, and what a reviewable change looks like.
 
 ## Getting started
 
-Archyne needs Node 22.12 or newer (Mermaid 12 requires it).
+Archyne needs Node 22.12 or newer.
 
 ```sh
 npm install
@@ -35,6 +35,7 @@ npm run audit
 | `size`                    | Initial-load bundle budget (see below)         |
 | `audit`                   | Advisory gate on production deps (see below)   |
 | `mcp` / `mcp:smoke`       | MCP server, and its end-to-end test            |
+| `test:package`            | Pack, install and start what npm would publish |
 | `icons:index`             | Regenerate the icon name index (see below)     |
 | `sbom`                    | Write `sbom.json` (CycloneDX, production deps) |
 | `notices:check`           | Fail if THIRD-PARTY-NOTICES.md has drifted     |
@@ -73,6 +74,8 @@ Run one against a dev server (`npm run dev` in another terminal):
 | `test:e2e:recipes`      | the package README's snippets, run as written        |
 | `test:e2e:legibility`   | nothing a reader needs is hidden under anything else |
 | `test:e2e:slide`        | dragging a connection moves it and nothing else      |
+| `test:e2e:title`        | the title's look and place, and in what is exported  |
+| `test:e2e:fonts`        | every family in another font, chosen and drawn       |
 
 Two environment variables (`tests/env.mts`) steer them:
 
@@ -156,7 +159,10 @@ oversight.
 
 Two further checks run outside Vitest:
 
-- `npm run mcp:smoke` — spawns the MCP server and exercises every tool
+- `npm run mcp:smoke` — spawns the MCP server and exercises every tool, from the
+  sources and as built (`npm run build:mcp`)
+- `npm run test:package` — packs the npm package, installs it in an empty folder
+  and starts it; needs a build
 - the `test:e2e:*` scripts — drive the real app in a browser; see
   [Browser-driven tests](#browser-driven-tests) above
 

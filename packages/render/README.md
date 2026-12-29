@@ -15,12 +15,14 @@ npm install archyne-render
 ```
 
 `mermaid` is an optional peer dependency, needed only for the `/mermaid` entry
-point. `elkjs` comes along, and is loaded lazily — a document that carries its
-own layout never touches it.
+point. The rest comes along and is loaded lazily: `elkjs` for a document that
+does not carry its own layout, `katex` for one with a formula, an icon set for
+one that names an icon of it.
 
-## Two entry points
+## Entry points
 
-They differ in what they cost, which is why they are separate.
+The first two differ in what they cost, which is why they are separate; the
+third is the second wrapped as an HTML element.
 
 ```js
 import { renderSvg } from "archyne-render";
@@ -38,7 +40,8 @@ flowchart TD
 `);
 ```
 
-Parses with Mermaid and lays out with ELK. Needs a DOM: Mermaid's parser runs
+Parses with Mermaid, lays out with ELK, and draws what the editor would: the
+`fa:fa-user` icons and the `$$x^2$$` formulas in its labels included. Needs a DOM: Mermaid's parser runs
 every label through DOMPurify, which wants a `window`. In a browser or a webview
 that is free; in Node, give it jsdom before importing:
 
@@ -58,6 +61,39 @@ fonts. On a typical label the two agree to the rounding; what the table cannot
 see is kerning, so a string like "AVATAR" comes out a few percent wide. It errs
 wide rather than narrow, which is the harmless direction: a box slightly too big
 clips nothing.
+
+### `<archyne-diagram>`, for a page you write
+
+The simplest way onto a page — a docs site, a blog built with VitePress,
+Docusaurus or Astro, plain HTML. Import the element once; write the diagram
+between its tags, or point `src` at a `.mmd` file.
+
+<!-- recipe:element -->
+
+```js
+import "archyne-render/element";
+```
+
+<!-- prettier-ignore -->
+```html
+<archyne-diagram>
+  flowchart LR
+    write[Write it] --> ship[Ship it]
+</archyne-diagram>
+
+<archyne-diagram src="./diagrams/checkout.mmd" theme="light"></archyne-diagram>
+```
+
+It draws into a shadow root as real SVG, not an iframe, so it scales with the
+text around it, prints, and is found by find-in-page, while the page's CSS
+cannot restyle it. The indentation your markup gives the source is taken off.
+`theme` is `light`, `dark`, or `auto` (the default, which follows the reader's
+setting as it changes). A family Archyne has no drawing for — `gantt`, `pie` —
+is drawn by Mermaid instead, at `securityLevel: "strict"`. The picture is an
+`img` to assistive technology, named by the element's `aria-label` or the
+diagram's title. It fires `archyne-render` once drawn and `archyne-error`
+(with `detail.error`) when the source cannot be fetched or parsed; setting the
+element's `code` property redraws it.
 
 ## Three ways to plug it in
 
@@ -216,8 +252,12 @@ look different.
 
 ## Families
 
-All seven that Archyne edits: flowchart, state, ER, class, C4, architecture and
-sequence. `canRender(kind)` says so, and `renderSvg` throws
+All thirty-two that Archyne edits on the canvas: flowchart, state, ER, class,
+C4, architecture, sequence, SysML requirements, mindmaps, timelines, kanban
+boards, sankey diagrams, git graphs, block, use case, swimlane and fishbone
+diagrams, event models, gantt charts, Wardley maps, quadrant charts,
+packet diagrams, treemaps, tree views, Venn diagrams, Cynefin frameworks,
+agent flows, railroad diagrams, pie charts, XY charts, radar charts and user journeys. `canRender(kind)` says so, and `renderSvg` throws
 `UnsupportedFamilyError` for a kind it does not know rather than returning half
 a picture.
 
@@ -225,33 +265,113 @@ A sequence diagram needs its statement stream as well as its nodes and edges —
 its rows _are_ its layout. `render()` supplies it from the parse; a caller of
 `renderSvg` passes `seqItems`.
 
-## Icons
+## Links
 
-Architecture services draw an icon when you supply one, and a labelled box when
-you do not. They are injected rather than bundled — five Iconify collections is
-1.8 MB, and a flowchart should not pay for them:
+A node with a `click a href "https://…" "tip" _blank` is an `<a>` in the SVG, with
+the tip as its `<title>`. `javascript:`, `data:` and `vbscript:` addresses are left
+out, as Mermaid leaves them. A `click` that calls a function does nothing. Shown
+with `<img>`, an SVG has no links that can be followed: put the markup in the
+page, or use `<archyne-diagram>`.
+
+## Icons and formulas
+
+`render()` and `<archyne-diagram>` draw them with nothing to set up: the Font
+Awesome icons in a label or as a node of their own (`a@{ icon: "fa:user" }`), the
+formulas between `$$`, an architecture diagram's built-in icons, and those a
+diagram carries inside itself.
+
+Font Awesome's icons and KaTeX are loaded by the first diagram that has any. A
+bundler that writes a single file has them in it either way, the icons for about
+1.5 MB.
+
+### Vendors' logos
+
+`logos:aws-s3` and the like come from packs you choose, so that you install only
+those you use. Any of [Iconify's sets](https://icon-sets.iconify.design/) will
+do: install it, and register it once.
+
+```sh
+npm install @iconify-json/logos
+```
 
 ```js
+import { registerIconPacks } from "archyne-render/mermaid";
+
+registerIconPacks([
+  { name: "logos", loader: () => import("@iconify-json/logos").then((m) => m.icons) },
+]);
+```
+
+It takes what Mermaid's `registerIconPacks` takes, `{ name, icons }` included, so
+one list serves both. `name` is the prefix diagrams use, and a `loader` runs when
+one first does. The editor's palette is `logos`, `devicon`, `carbon`, `tabler`,
+`simple-icons` and `azure`. A pack's markup is drawn as it is: register only
+those you trust.
+
+Azure's icons are not on Iconify, so they come with this package:
+
+```js
+import "archyne-render/azure";
+```
+
+They are Microsoft's, who permit their use in architectural diagrams, training
+materials and documentation, and nothing else. `NOTICE` has the terms.
+
+### What could not be drawn
+
+One wrong name, a pack not registered or a mistake in a formula leaves out that
+much and no more, and `render()` says so:
+
+```js
+const { svg, problems } = await render('flowchart LR\n a["fa:fa-usr Me"]');
+// [{ kind: "icon", source: "fa:usr",
+//    message: "There is no Font Awesome icon by this name. Did you mean fa:fa-user, …?" }]
+```
+
+### A graph of your own
+
+`draw(nodes, edges, kind, options)`, from `archyne-render/mermaid`, does the same
+for a graph you have laid out, and resolves to `{ svg, problems }`. `renderSvg`
+looks nothing up: a formula is its text there, and icons are the ones you pass.
+
+```js
+import { renderSvg } from "archyne-render";
 import { iconNames } from "archyne-render/mermaid";
 
 const icons = Object.fromEntries(
-  await Promise.all(iconNames(nodes).map(async (n) => [n, await yourLoader(n)])),
+  await Promise.all(iconNames(nodes, edges).map(async (n) => [n, await yourLoader(n)])),
 );
 renderSvg(nodes, edges, "architecture", { icons });
 ```
 
-Markup passed this way is inserted verbatim. Sanitise anything you did not
-author.
+`fa:fa-user` in a label is `fa:user` in that list. `render` and `draw` take
+`icons` too, and look for none of the names in it. Markup passed this way is
+inserted verbatim: sanitise anything you did not author.
 
 ## Options
 
-| Option       | Meaning                               |
-| ------------ | ------------------------------------- |
-| `theme`      | `"dark"` (default) or `"light"`       |
-| `padding`    | Space around the diagram, in px       |
-| `background` | `false` leaves the ground transparent |
-| `icons`      | Resolved icon markup, by name         |
+| Option       | Meaning                                             |
+| ------------ | --------------------------------------------------- |
+| `theme`      | `"dark"` (default) or `"light"`                     |
+| `padding`    | Space around the diagram, in px                     |
+| `background` | `false` leaves the ground transparent               |
+| `icons`      | Resolved icon markup, by name                       |
+| `heading`    | The title over it: the file's own, or `""` for none |
+| `fontFamily` | What it is written in, as CSS writes one            |
+
+`heading` also takes the title with a look of its own, every field but `text`
+optional: `{ text, color: "#5b6ee1", size: 24, bold: false, italic: true, font:
+"Georgia", at: { x: 0, y: -12 } }`. `font` is the name of a font, and
+`at` is how far it stands from its place over the middle. A file made in Archyne
+says the same in its `%% graph:title` line, which `render` reads.
+
+`fontFamily` is for `renderSvg` and `draw`: `render` lays a file out in the font
+its config names, so say it there. An SVG holds a font's name and not the font: it is drawn as meant
+where that font is installed, and in the nearest generic one elsewhere. Without
+a browser the boxes are measured by estimate for any font but the default.
 
 ## Licence
 
-MIT, the same as Archyne.
+MIT, the same as Archyne. The icons are not: Font Awesome Free's are CC BY 4.0,
+and the Azure ones are Microsoft's, for use in diagrams and documentation. See
+`NOTICE`.

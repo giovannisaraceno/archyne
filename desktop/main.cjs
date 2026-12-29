@@ -55,6 +55,10 @@ const IMPORTABLE = [
   "plantuml",
   "iuml",
   "wsd",
+  "md",
+  "markdown",
+  "mdx",
+  "zip",
 ];
 
 /**
@@ -72,6 +76,8 @@ const IMPORT_FILTERS = [
   { name: "SQL schema", extensions: ["sql", "ddl"] },
   { name: "PlantUML sequence", extensions: ["puml", "plantuml", "iuml", "wsd"] },
   { name: "Excalidraw scene", extensions: ["excalidraw"] },
+  { name: "Markdown with Mermaid diagrams", extensions: ["md", "markdown", "mdx"] },
+  { name: "ZIP of Mermaid files", extensions: ["zip"] },
   { name: "All files", extensions: ["*"] },
 ];
 
@@ -97,9 +103,11 @@ function createWindow(openFile) {
     },
   });
 
-  // External links open in the default browser, not in the app.
+  // External links open in the default browser, not in the app. A page or a
+  // mail only: a diagram from somebody else holds links too, and `file:` or an
+  // installed program's own scheme would start something on this computer.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
 

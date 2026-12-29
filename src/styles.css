@@ -723,6 +723,22 @@ body,
   outline-offset: 1px;
 }
 
+/* Panels put away from the toolbar. Only where they are columns: below this
+   they are drawers, away until opened, and one hidden on a big screen must
+   still open there. */
+@media not all and (max-width: 900px) {
+  .main.palette-hidden .palette,
+  .main.side-hidden .side,
+  .main.side-hidden .side-resizer {
+    display: none;
+  }
+}
+
+/* The icon draws the window as it is laid out, which mirrors in RTL. */
+[dir="rtl"] .panel-icon {
+  transform: scaleX(-1);
+}
+
 /* While dragging, the pointer owns the whole window: without this, crossing
    the canvas mid-drag leaves a text cursor and a half-selected editor. */
 body.resizing-side {
@@ -745,6 +761,9 @@ body.resizing-side {
    left column and shoved the canvas sideways mid-edit — the columns have to
    hold still across a change that is about the diagram, not the window. */
 .palette {
+  /* What is hidden in it, the icon importer's file field, is placed on it and
+     scrolls with it. Placed on the page, it made the page as long as the list. */
+  position: relative;
   width: 170px;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -762,6 +781,23 @@ body.resizing-side {
   flex-direction: column;
   gap: 2px;
   padding: 0 8px 12px;
+}
+
+/* The shapes past the everyday ones, folded away. */
+.palette-more summary {
+  padding: 4px 16px 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.palette-more summary:hover {
+  color: var(--text);
+}
+
+.palette-more summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* A real <button> so palette items can be activated from the keyboard;
@@ -821,6 +857,45 @@ body.resizing-side {
   justify-content: center;
 }
 
+/* A node held where it is says so when it is picked, where the handles to make
+   it larger would be. */
+.react-flow__node.locked.selected::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: -9px;
+  inset-inline-start: -26px;
+  width: 18px;
+  height: 18px;
+  background: var(--text);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 7V5a4 4 0 0 1 8 0v2h1v7H3V7zm2 0h4V5a2 2 0 0 0-4 0z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+/* On the corner of a node that opens something, and what opens it. */
+.node-link {
+  position: absolute;
+  z-index: 1;
+  /* Beside the corner, whose own handle a node is made larger by. */
+  top: -9px;
+  inset-inline-end: -26px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--node-stroke);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.node-link[href]:hover {
+  border-color: var(--selected);
+}
+
 .shape-svg {
   position: absolute;
   inset: 0;
@@ -829,6 +904,23 @@ body.resizing-side {
 .shape-fill {
   fill: var(--custom-fill, var(--node-fill));
   stroke: var(--custom-stroke, var(--node-stroke));
+  stroke-width: var(--custom-stroke-width, 1.5);
+}
+
+/* A dot or a bar: its body in the colour of the border. */
+.shape-solid {
+  fill: var(--custom-fill, var(--node-stroke));
+}
+
+.shape-node:not(.selected) .edgeless,
+.palette .edgeless {
+  stroke: none;
+}
+
+/* The box of a text block, there only in the colours the diagram gives it. */
+.shape-ghost {
+  fill: var(--custom-fill, none);
+  stroke: var(--custom-stroke, none);
   stroke-width: var(--custom-stroke-width, 1.5);
 }
 
@@ -862,6 +954,86 @@ body.resizing-side {
   pointer-events: none;
   max-width: 100%;
   overflow-wrap: break-word;
+}
+
+/* What a label can hold besides words. The sizes are `render/runText.ts`'s,
+   which sets the same label in a picture; and nothing here makes its line any
+   taller, so the words stay where they are without it. */
+.label-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.14em;
+}
+.label-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.label-math {
+  display: inline-block;
+  overflow: visible;
+  fill: currentColor;
+}
+/* What cannot be drawn, marked where it is and taking no more room for it. The
+   canvas only: a picture is for somebody who cannot put it right. */
+.label-wrong {
+  color: var(--danger);
+  text-decoration: underline wavy;
+  text-underline-offset: 0.2em;
+}
+.label-icon.label-wrong {
+  border: 1px dashed;
+  border-radius: 2px;
+  text-align: center;
+  line-height: 0.9;
+  text-decoration: none;
+}
+.label-icon.label-wrong::before {
+  content: "?";
+  font-size: 0.8em;
+  font-weight: 700;
+}
+.label-problem,
+.label-problems p {
+  margin: 0;
+  padding: 6px 12px 0;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.label-problems button {
+  margin-inline-start: 6px;
+}
+.label-icon-choice svg {
+  width: 22px;
+  height: 22px;
+}
+:is(.shape-label, .group-title, .state-node, .table-title, .mm-text, .edge-label) {
+  & sub,
+  & sup {
+    position: relative;
+    font-size: 0.75em;
+    line-height: 0;
+    vertical-align: baseline;
+  }
+  & sup {
+    top: -0.5em;
+  }
+  & sub {
+    top: 0.24em;
+  }
+  & small {
+    font-size: 0.85em;
+  }
+  & code {
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 0.95em;
+  }
+  & mark {
+    background: #ffe066;
+    color: #1b1b1b;
+  }
 }
 
 /* A node too small for the padding above: draw.io's little 40×20 tags. The
@@ -933,6 +1105,7 @@ body.resizing-side {
 /* Selection has to be drawn here: with no frame there is no outline to
    recolour, and an unframed node with nothing to show for being selected is
    one you cannot tell you have hold of. Dashed, as a bare service is. */
+.shape-node.open.selected,
 .shape-node.bare.selected {
   outline: 1.5px dashed var(--selected);
   outline-offset: 3px;
@@ -1139,6 +1312,15 @@ body.resizing-side {
   font-size: 10px;
 }
 
+/* What the attribute is for. As wide in every row as in the widest, up to
+   where it wraps: `commentWidth` says how much. */
+.table-row .comment {
+  flex: none;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-style: italic;
+}
+
 /* A requirement row's label — `Id:`, `Risk:` — set back so the value reads
    first. Colour only: the row is measured as one run of text, and a change of
    weight or size here would make it wider than the box measured for it. */
@@ -1312,9 +1494,25 @@ body.resizing-side {
   stroke: var(--text-dim);
 }
 
+/* A link the file sets moving (`e1@{ animation: fast }`): its dashes run
+   towards its head. Named by `presentEdge`, which knows how fast. */
+@keyframes link-flow {
+  from {
+    stroke-dashoffset: 900;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge-path {
+    animation: none !important;
+  }
+}
+
 /* !important so selection wins over the explicit inline stroke colors */
-.react-flow__edge.selected .react-flow__edge-path {
+.react-flow__edge.selected .react-flow__edge-path:not(.own-colour) {
   stroke: var(--accent) !important;
+}
+.react-flow__edge.selected .react-flow__edge-path.own-colour {
+  filter: drop-shadow(0 0 1px var(--accent)) drop-shadow(0 0 4px var(--accent));
 }
 
 .react-flow__edge-textbg {
@@ -1360,15 +1558,22 @@ body.resizing-side {
    that pans, and this one pans with the middle and right buttons — so it
    showed the hand all the time while a left drag drew a selection. The arrow
    with the select tool; the hand with the hand, and while a pan is going. */
+/* React Flow 13 puts its cursor on the pane's ::before, and the selection's
+   on the pane itself; both are answered. */
 .canvas-wrap .react-flow__pane.draggable,
-.canvas-wrap .react-flow__pane.selection {
+.canvas-wrap .react-flow__pane.draggable::before,
+.canvas-wrap .react-flow__pane.selection,
+.canvas-wrap .react-flow__pane.selection::before {
   cursor: default;
 }
 .canvas-wrap .react-flow__pane.dragging,
-.canvas-wrap.panning .react-flow__pane.dragging {
+.canvas-wrap .react-flow__pane.dragging::before,
+.canvas-wrap.panning .react-flow__pane.dragging,
+.canvas-wrap.panning .react-flow__pane.dragging::before {
   cursor: grabbing;
 }
-.canvas-wrap.panning .react-flow__pane {
+.canvas-wrap.panning .react-flow__pane,
+.canvas-wrap.panning .react-flow__pane::before {
   cursor: grab;
 }
 /* With the hand, nothing on the canvas takes the press: it goes through to
@@ -2702,6 +2907,20 @@ body.resizing-side {
   .palette {
     width: 148px;
   }
+  /* One row down to the drawers: the two panel buttons took the room the
+     name had, and the mark says whose editor this is without it. */
+  .brand {
+    display: none;
+  }
+  .tb-compact {
+    max-width: 108px;
+  }
+  .toolbar {
+    gap: 6px;
+  }
+  .toolbar button {
+    padding-inline: 6px;
+  }
   .side {
     width: clamp(260px, var(--side-w, 320px), max(260px, calc(100vw - 520px)));
   }
@@ -2718,6 +2937,9 @@ body.resizing-side {
 
   .drawer-toggle {
     display: inline-flex;
+  }
+  .panel-toggles {
+    display: none;
   }
 
   .palette,
@@ -3427,6 +3649,7 @@ body.resizing-side {
 .preview-error {
   color: var(--error);
   font-size: 12px;
+  white-space: pre-wrap;
 }
 
 /* The preview, out of the side panel and across the window. */
@@ -3438,6 +3661,10 @@ body.resizing-side {
 
 .preview-full {
   flex: 1;
+  /* The drawing, and under it what is wrong with a formula of its. */
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   /* A flex child's floor is its content; without this the SVG below cannot
      be told to fit a box that is itself sized by the SVG. */
   min-height: 0;
@@ -3457,10 +3684,13 @@ body.resizing-side {
   max-width: none !important;
   width: 100%;
   height: 100%;
+  min-height: 0;
 }
 
 /* ---------- inspector ---------- */
 .inspector {
+  /* As the palette: what is hidden in it scrolls with it. */
+  position: relative;
   padding-bottom: 12px;
   max-height: 40%;
   overflow-y: auto;
@@ -4527,6 +4757,7 @@ body.resizing-side {
   line-height: 1.35;
   padding: 3px 6px;
   border-radius: 4px;
+  text-align: center;
   white-space: nowrap;
   pointer-events: none;
 }
@@ -4860,6 +5091,78 @@ body.resizing-side {
 .doc-kind.k-requirement {
   background: #e8956a;
 }
+.doc-kind.k-mindmap {
+  background: #c7b65c;
+}
+.doc-kind.k-timeline {
+  background: #5fb3a1;
+}
+.doc-kind.k-kanban {
+  background: #d8a657;
+}
+.doc-kind.k-sankey {
+  background: #4e9fd1;
+}
+.doc-kind.k-gitgraph {
+  background: #e07a5f;
+}
+.doc-kind.k-block {
+  background: #8e7cc3;
+}
+.doc-kind.k-usecase {
+  background: #6aa84f;
+}
+.doc-kind.k-swimlane {
+  background: #45818e;
+}
+.doc-kind.k-ishikawa {
+  background: #c27ba0;
+}
+.doc-kind.k-eventmodeling {
+  background: #b45f06;
+}
+.doc-kind.k-journey {
+  background: #c27ba0;
+}
+.doc-kind.k-radar {
+  background: #76a5af;
+}
+.doc-kind.k-xychart {
+  background: #93c47d;
+}
+.doc-kind.k-pie {
+  background: #f6b26b;
+}
+.doc-kind.k-railroad {
+  background: #8e7cc3;
+}
+.doc-kind.k-agentflow {
+  background: #674ea7;
+}
+.doc-kind.k-cynefin {
+  background: #38761d;
+}
+.doc-kind.k-venn {
+  background: #c27ba0;
+}
+.doc-kind.k-treeview {
+  background: #93c47d;
+}
+.doc-kind.k-treemap {
+  background: #e69138;
+}
+.doc-kind.k-packet {
+  background: #76a5af;
+}
+.doc-kind.k-quadrant {
+  background: #3d85c6;
+}
+.doc-kind.k-wardley {
+  background: #a64d79;
+}
+.doc-kind.k-gantt {
+  background: #6aa84f;
+}
 
 /* The import preview: the same two-column body as the export dialog, with
    the summary on the left and the converted diagram on the right. */
@@ -4919,6 +5222,10 @@ body.resizing-side {
   transform-origin: 0 0;
   /* Shrink-to-fit, so the natural size can be measured for the fit. */
   width: max-content;
+}
+
+.panzoom-content svg a {
+  cursor: pointer;
 }
 
 .panzoom-content svg {
@@ -5434,4 +5741,25 @@ body.resizing-side {
 }
 .icon-cell .remove:hover {
   color: var(--danger, #d64545);
+}
+
+/* The browser's own Print, which does not go through print.ts: what is on the
+   canvas, without the panels round it. */
+@media print {
+  .toolbar,
+  .palette,
+  .side,
+  .side-resizer,
+  .doc-tabs,
+  .react-flow__panel {
+    display: none !important;
+  }
+
+  .main {
+    display: block !important;
+  }
+
+  .canvas-column {
+    height: 100%;
+  }
 }

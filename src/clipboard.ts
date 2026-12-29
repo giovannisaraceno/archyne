@@ -16,8 +16,11 @@
  * A paste onto the canvas brings in a picture from anywhere as an image
  * node, and the app's own copy back as the nodes it was.
  */
+import { diagramFont } from "./model/fonts";
 import { useGraphStore } from "./store";
 import { canCopyImage, dataUrlToBlob, picturePng, readDataUrl } from "./export";
+import { isLocked } from "./model/order";
+import { canPlace } from "./model/parts";
 import { toast, toastError } from "./toast";
 
 /**
@@ -65,14 +68,19 @@ export function copyToSystem(as: CopyAs = "both"): Promise<void> {
   // key press still counts as the user's: the clipboard takes promises.
   const picture = picturePng(
     part.nodes,
-    part.edges,
-    s.kind,
+    // A sequence diagram is copied whole, so its rows are the document's.
+    {
+      edges: part.edges,
+      kind: s.kind,
+      classDefs: s.classDefs,
+      seqItems: s.seqItems,
+      fontFamily: diagramFont(s.code),
+    },
     // The light palette whatever the app's theme: the picture has no ground
     // of its own and lands on a white slide or page, where the dark theme's
     // pale words — a caption, a group's name, anything outside a box — could
     // not be read.
     "light",
-    s.classDefs,
   );
   return navigator.clipboard.write([
     new ClipboardItem({
@@ -95,6 +103,30 @@ export function copyToSystem(as: CopyAs = "both"): Promise<void> {
 export function copyNow(as: CopyAs = "both"): void {
   useGraphStore.getState().copySelection();
   copyToSystem(as).catch((err: unknown) => toastError("toast.copyFailed", err));
+}
+
+/**
+ * Copy, and take away what was copied. Only a selection: with none, a copy is
+ * of the whole diagram, and nobody means to cut that.
+ */
+export function cutNow(): void {
+  const s = useGraphStore.getState();
+  if (!s.nodes.some((n) => n.selected && !isLocked(n))) return;
+  if (!canPlace(s.kind)) {
+    toast("toast.cutUnavailable", "error");
+    return;
+  }
+  // The clipboard takes its picture and its text from the diagram as it is
+  // now, so it is asked first.
+  copyToSystem().catch((err: unknown) => toastError("toast.copyFailed", err));
+  s.cutSelection();
+}
+
+/** Paste what was copied here last, and say why when it cannot be. */
+function pasteOurs(): void {
+  const done = useGraphStore.getState().pasteClipboard();
+  if (done === "otherKind") toast("toast.pasteOtherKind", "error");
+  if (done === "unavailable") toast("toast.pasteUnavailable", "error");
 }
 
 /** The longest side a pasted picture keeps, in pixels. */
@@ -154,7 +186,6 @@ async function placePicture(blob: Blob, at: { x: number; y: number }): Promise<v
  * anything else leaves what was copied here last to paste, as before.
  */
 export function pasteFrom(data: DataTransfer | null, at: { x: number; y: number }): void {
-  const s = useGraphStore.getState();
   const text = data?.getData("text/plain") ?? "";
   const image = data ? [...data.files].find((f) => f.type.startsWith("image/")) : undefined;
   const ours = isOurs(text);
@@ -162,7 +193,7 @@ export function pasteFrom(data: DataTransfer | null, at: { x: number; y: number 
     void placePicture(image, at);
     return;
   }
-  if (!(ours && lastWhole)) s.pasteClipboard();
+  if (!(ours && lastWhole)) pasteOurs();
 }
 
 /**
@@ -185,5 +216,5 @@ export async function pasteFromMenu(at: { x: number; y: number }): Promise<void>
     // No reading the clipboard here, or nothing on it: what was copied in
     // the app is still there to paste.
   }
-  useGraphStore.getState().pasteClipboard();
+  pasteOurs();
 }
